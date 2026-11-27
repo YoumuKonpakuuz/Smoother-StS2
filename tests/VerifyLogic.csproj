@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <LangVersion>5</LangVersion>
+    <ImplicitUsings>false</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>VerifyLogic</AssemblyName>
+    <RootNamespace>Sts2PerfCompatFix.Tests</RootNamespace>
+    <Sts2ManagedDir Condition="'$(Sts2ManagedDir)' == '' and '$(STS2_MANAGED_DIR)' != ''">$(STS2_MANAGED_DIR)</Sts2ManagedDir>
+    <Sts2ManagedDir Condition="'$(Sts2ManagedDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2ManagedDir>
+    <Sts2BaseLibDir Condition="'$(Sts2BaseLibDir)' == '' and '$(STS2_BASELIB_DIR)' != ''">$(STS2_BASELIB_DIR)</Sts2BaseLibDir>
+    <Sts2BaseLibDir Condition="'$(Sts2BaseLibDir)' == ''">C:\Program Files (x86)\Steam\steamapps\workshop\content\2868840\3737335127\BaseLib</Sts2BaseLibDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\src\**\*.cs" />
+    <Compile Include="VerifyLogic.cs" />
+    <Compile Include="RegentV112RegressionTests.cs" />
+    <Compile Include="Beta3AllocOptimizationTests.cs" />
+    <Compile Include="Beta4LongHitchOptimizationTests.cs" />
+    <Compile Include="Beta5SwitchConsolidationTests.cs" />
+    <Reference Include="sts2">
+      <HintPath>$(Sts2ManagedDir)\sts2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GodotSharp">
+      <HintPath>$(Sts2ManagedDir)\GodotSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(Sts2ManagedDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="BaseLib">
+      <HintPath>$(Sts2BaseLibDir)\BaseLib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

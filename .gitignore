@@ -1,0 +1,17 @@
+backups/
+traces/
+out/
+obj/
+bin/
+tools/
+.vs/
+.vscode/
+*.user
+*.suo
+*.tmp
+*.nettrace
+*.log
+*.bak
+*.zip
+Batch*.md
+DELIVERY_BATCH_A.md

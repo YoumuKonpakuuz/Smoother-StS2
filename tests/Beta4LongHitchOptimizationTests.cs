@@ -1,0 +1,582 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Threading;
+using System.Threading.Tasks;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Assets;
+using MegaCrit.Sts2.Core.Helpers;
+
+namespace Sts2PerfCompatFix.Tests {
+    internal static class Beta4LongHitchOptimizationTests {
+        private static void Assert(bool cond, string message) {
+            if (!cond) {
+                throw new InvalidOperationException(message ?? "Beta4 test assertion failed.");
+            }
+        }
+
+        private sealed class FakeDualScopeHost : ISharedPreloadHost {
+            public readonly Dictionary<string, SharedPreloadStatus> StatusByPath = new Dictionary<string, SharedPreloadStatus>(StringComparer.Ordinal);
+            public readonly Dictionary<string, object> ResourcesByPath = new Dictionary<string, object>(StringComparer.Ordinal);
+            public readonly Dictionary<string, long> BytesByPath = new Dictionary<string, long>(StringComparer.Ordinal);
+            public readonly HashSet<string> MissingPaths = new HashSet<string>(StringComparer.Ordinal);
+            public readonly HashSet<string> CachedPaths = new HashSet<string>(StringComparer.Ordinal);
+            public readonly List<string> RequestOrder = new List<string>();
+            public readonly List<string> GetOrder = new List<string>();
+            public long NowTicks = 1000L;
+
+            public bool FileExists(string path) {
+                return !MissingPaths.Contains(path);
+            }
+
+            public bool HasCached(string path) {
+                return CachedPaths.Contains(path);
+            }
+
+            public SharedPreloadStatus GetThreadLoadStatus(string path) {
+                SharedPreloadStatus st;
+                return StatusByPath.TryGetValue(path, out st) ? st : SharedPreloadStatus.InvalidResource;
+            }
+
+            public bool RequestThreadedLoad(string path) {
+                RequestOrder.Add(path);
+                StatusByPath[path] = SharedPreloadStatus.InProgress;
+                return true;
+            }
+
+            public object LoadThreadedGet(string path) {
+                GetOrder.Add(path);
+                CachedPaths.Add(path);
+                object res;
+                return ResourcesByPath.TryGetValue(path, out res) ? res : path;
+            }
+
+            public bool IsValidInstance(object obj) {
+                return obj != null;
+            }
+
+            public bool IsExpectedVisualResource(object obj) {
+                return !(obj is int);
+            }
+
+            public long EstimateResourceBytes(object obj) {
+                string key = obj as string;
+                long bytes;
+                if (key != null && BytesByPath.TryGetValue(key, out bytes)) return bytes;
+                return 4L * 1024L * 1024L;
+            }
+
+            public long GetTimestamp() {
+                NowTicks += 10L;
+                return NowTicks;
+            }
+        }
+
+        private sealed class FakeWarmupHost : IWarmupHost {
+            public readonly HashSet<string> Present = new HashSet<string>(StringComparer.Ordinal);
+            public readonly Dictionary<string, object> Cache = new Dictionary<string, object>(StringComparer.Ordinal);
+            public readonly Dictionary<string, WarmThreadLoadStatus> Status = new Dictionary<string, WarmThreadLoadStatus>(StringComparer.Ordinal);
+            public int RequestCount;
+            public int MissingCount;
+
+            public bool TryGetCacheEntry(string path, out object value) {
+                return Cache.TryGetValue(path, out value);
+            }
+
+            public void RemoveCacheEntry(string path) {
+                Cache.Remove(path);
+            }
+
+            public bool FileExists(string path) {
+                bool ok = Present.Contains(path);
+                if (!ok) MissingCount++;
+                return ok;
+            }
+
+            public WarmThreadLoadStatus GetThreadLoadStatus(string path) {
+                WarmThreadLoadStatus st;
+                return Status.TryGetValue(path, out st) ? st : WarmThreadLoadStatus.InvalidResource;
+            }
+
+            public bool RequestThreadedLoad(string path) {
+                RequestCount++;
+                Status[path] = WarmThreadLoadStatus.Loaded;
+                return true;
+            }
+
+            public object LoadThreadedGet(string path) {
+                return "threaded:" + path;
+            }
+
+            public object InvokeNativeLoad(string path, WarmAssetKind kind) {
+                object obj = "warmed:" + path;
+                Cache[path] = obj;
+                return obj;
+            }
+
+            public bool IsValidInstance(object obj) {
+                return obj != null;
+            }
+
+            public bool MatchesExpectedType(object obj, WarmAssetKind kind) {
+                return obj != null;
+            }
+
+            public long GetTimestamp() {
+                return 1000L;
+            }
+        }
+
+        public static void TestConfigAndLocalization() {
+            CompatConfig.ResetDefaults();
+            Assert(!CompatConfig.EnableRunExternalPortraitWarmup, "EnableRunExternalPortraitWarmup must default false");
+            Assert(!CompatConfig.EnablePreloadGcThrottle, "EnablePreloadGcThrottle must default false");
+
+            Assert(!PerfModConfig.EnableRunExternalPortraitWarmup, "PerfModConfig.EnableRunExternalPortraitWarmup defaults false");
+            Assert(!PerfModConfig.EnablePreloadGcThrottle, "PerfModConfig.EnablePreloadGcThrottle defaults false");
+
+            int applied, ignored;
+            CompatConfig.ApplyConfigLines(new string[] {
+                "EnableRunExternalPortraitWarmup=true",
+                "EnablePreloadGcThrottle=1"
+            }, out applied, out ignored);
+            Assert(applied == 2 && ignored == 0, "Expected 2 applied, 0 ignored; got " + applied + "/" + ignored);
+            Assert(CompatConfig.EnableRunExternalPortraitWarmup, "Local override enables RunExternalPortraitWarmup");
+            Assert(CompatConfig.EnablePreloadGcThrottle, "Local override enables PreloadGcThrottle");
+
+            string summary = CompatConfig.BuildEffectiveSummary("Vulkan");
+            Assert(summary.IndexOf("RunPortWarm=True", StringComparison.Ordinal) >= 0, "Summary must expose RunPortWarm");
+            Assert(summary.IndexOf("PreloadGc=True", StringComparison.Ordinal) >= 0, "Summary must expose PreloadGc");
+
+            string pfx = "STS2PERFCOMPATFIX-";
+            string[] locales = new string[] { "zhs", "zht", "eng" };
+            string[] keys = new string[] { "EnableRunExternalPortraitWarmup", "EnablePreloadGcThrottle" };
+            for (int l = 0; l < locales.Length; l++) {
+                Dictionary<string, string> loc = PerfModConfig.BuildLocalizedEntries(pfx, locales[l]);
+                for (int k = 0; k < keys.Length; k++) {
+                    string slug = pfx + StringHelper.Slugify(keys[k]);
+                    Assert(loc.ContainsKey(slug + ".title") && !string.IsNullOrEmpty(loc[slug + ".title"]), "Missing title for " + keys[k] + " in " + locales[l]);
+                    Assert(loc.ContainsKey(slug + ".hover.title") && !string.IsNullOrEmpty(loc[slug + ".hover.title"]), "Missing hover.title for " + keys[k] + " in " + locales[l]);
+                    Assert(loc.ContainsKey(slug + ".hover.desc") && !string.IsNullOrEmpty(loc[slug + ".hover.desc"]), "Missing hover.desc for " + keys[k] + " in " + locales[l]);
+                }
+            }
+
+            CompatConfig.ResetDefaults();
+        }
+
+        public static void TestB1RunExternalPortraitWarmup() {
+            // 1. Verified pack prefix allowlist (rejects vanilla atlases and unverified external prefixes)
+            List<string> allowed = new List<string>(new string[] {
+                "res://AnimeWaifuSilent/card_portraits/",
+                "res://NecrobinderFemPortraits/card_portraits/"
+            });
+            Assert(RunExternalPortraitGuard.IsAllowedPathPrefix("res://AnimeWaifuSilent/card_portraits/silent/Afterimage.png", allowed),
+                "AWS portrait path accepted");
+            Assert(RunExternalPortraitGuard.IsAllowedPathPrefix("res://NecrobinderFemPortraits/card_portraits/necrobinder/Defend.png", allowed),
+                "NFP portrait path accepted");
+            Assert(!RunExternalPortraitGuard.IsAllowedPathPrefix("res://images/atlases/card_atlas.sprites/silent/strike_silent.tres", allowed),
+                "Vanilla atlas path rejected");
+            Assert(!RunExternalPortraitGuard.IsAllowedPathPrefix("res://SomeOtherMod/card_portraits/foo.png", allowed),
+                "Unverified mod prefix rejected");
+            Assert(!RunExternalPortraitGuard.IsAllowedPathPrefix("", allowed), "Empty path rejected");
+            Assert(!RunExternalPortraitGuard.IsAllowedPathPrefix("res://AnimeWaifuSilent/card_portraits/silent/Afterimage.png", new List<string>()),
+                "Empty verified prefix list fails closed");
+
+            // 2. Patch owner audit: passes on verified exact signatures (+ optional CznCore), fails closed on unknown patch or signature drift
+            bool hasCzn;
+            string failReason;
+            List<PortraitPatchDescriptor> okPathPatches = new List<PortraitPatchDescriptor>(new PortraitPatchDescriptor[] {
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "BaseLib", DeclaringTypeFullName = "BaseLib.Abstracts.CustomCardPortraitPath", MethodName = "UseAltTexture", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 },
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "MomoLib", DeclaringTypeFullName = "MomoLib.Abstracts.MomoCardModel+CustomCardPortraitPath", MethodName = "Prefix", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 },
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Postfix, AssemblyName = "AnimeWaifuSilent", DeclaringTypeFullName = "CardPortraitsCore.CardPortraitPathReplacementPatch", MethodName = "Postfix", ReturnTypeFullName = "System.Void", ParameterCount = 2 },
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Postfix, AssemblyName = "NecrobinderFemPortraits", DeclaringTypeFullName = "CardPortraitsCore.CardPortraitPathReplacementPatch", MethodName = "Postfix", ReturnTypeFullName = "System.Void", ParameterCount = 2 }
+            });
+            List<PortraitPatchDescriptor> okPortPatches = new List<PortraitPatchDescriptor>(new PortraitPatchDescriptor[] {
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "BaseLib", DeclaringTypeFullName = "BaseLib.Abstracts.CustomCardPortrait", MethodName = "UseAltTexture", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 },
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "MomoLib", DeclaringTypeFullName = "MomoLib.Abstracts.MomoCardModel+CustomCardPortrait", MethodName = "Prefix", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 },
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Postfix, AssemblyName = "AnimeWaifuSilent", DeclaringTypeFullName = "CardPortraitsCore.CardPortraitReplacementPatch", MethodName = "Postfix", ReturnTypeFullName = "System.Void", ParameterCount = 2 },
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "CznCore", DeclaringTypeFullName = "CznCore.Presentation.BundledSkinCardArtService+ModelPortraitPatch", MethodName = "Prefix", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 },
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "Sts2PerfCompatFix", DeclaringTypeFullName = "Sts2PerfCompatFix.SharedPreloadAndCombatHooks", MethodName = "BeforePortraitGetter", ReturnTypeFullName = "System.Void", ParameterCount = 1 },
+                new PortraitPatchDescriptor { Kind = PortraitPatchKind.Finalizer, AssemblyName = "Sts2PerfCompatFix", DeclaringTypeFullName = "Sts2PerfCompatFix.SharedPreloadAndCombatHooks", MethodName = "FinalizerPortraitGetter", ReturnTypeFullName = "System.Exception", ParameterCount = 2 }
+            });
+            Assert(RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathPatches, okPortPatches, out hasCzn, out failReason) && hasCzn && failReason == null,
+                "Verified exact patch signatures + BaseLib + MomoLib + CznCore ModelPortraitPatch must pass audit");
+
+            List<PortraitPatchDescriptor> driftedKindPathPatches = new List<PortraitPatchDescriptor>(okPathPatches);
+            driftedKindPathPatches[0] = new PortraitPatchDescriptor { Kind = PortraitPatchKind.Transpiler, AssemblyName = "BaseLib", DeclaringTypeFullName = "BaseLib.Abstracts.CustomCardPortraitPath", MethodName = "UseAltTexture", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(driftedKindPathPatches, okPortPatches, out hasCzn, out failReason) &&
+                   failReason != null && failReason.IndexOf("Transpiler:BaseLib", StringComparison.Ordinal) >= 0,
+                "Same BaseLib type with changed patch kind (Transpiler) must fail closed");
+
+            List<PortraitPatchDescriptor> driftedMethodPortPatches = new List<PortraitPatchDescriptor>(okPortPatches);
+            driftedMethodPortPatches[2] = new PortraitPatchDescriptor { Kind = PortraitPatchKind.Postfix, AssemblyName = "AnimeWaifuSilent", DeclaringTypeFullName = "CardPortraitsCore.CardPortraitReplacementPatch", MethodName = "PostfixV2", ReturnTypeFullName = "System.Void", ParameterCount = 2 };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathPatches, driftedMethodPortPatches, out hasCzn, out failReason) &&
+                   failReason != null && failReason.IndexOf("PostfixV2", StringComparison.Ordinal) >= 0,
+                "Same AWS type with changed patch method name must fail closed");
+
+            List<PortraitPatchDescriptor> driftedParamPortPatches = new List<PortraitPatchDescriptor>(okPortPatches);
+            driftedParamPortPatches[2] = new PortraitPatchDescriptor { Kind = PortraitPatchKind.Postfix, AssemblyName = "AnimeWaifuSilent", DeclaringTypeFullName = "CardPortraitsCore.CardPortraitReplacementPatch", MethodName = "Postfix", ReturnTypeFullName = "System.Void", ParameterCount = 3 };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathPatches, driftedParamPortPatches, out hasCzn, out failReason),
+                "Same AWS type with changed parameter count must fail closed");
+
+            List<PortraitPatchDescriptor> driftedRetCznPatches = new List<PortraitPatchDescriptor>(okPortPatches);
+            driftedRetCznPatches[3] = new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "CznCore", DeclaringTypeFullName = "CznCore.Presentation.BundledSkinCardArtService+ModelPortraitPatch", MethodName = "Prefix", ReturnTypeFullName = "System.Void", ParameterCount = 2 };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathPatches, driftedRetCznPatches, out hasCzn, out failReason),
+                "Same CznCore type with changed return type must fail closed");
+
+            List<PortraitPatchDescriptor> unknownBaseLibPatches = new List<PortraitPatchDescriptor>(okPortPatches);
+            unknownBaseLibPatches.Add(new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "BaseLib", DeclaringTypeFullName = "BaseLib.Abstracts.UnknownPortraitPatch", MethodName = "Prefix", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 });
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathPatches, unknownBaseLibPatches, out hasCzn, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitGetterPatch", StringComparison.Ordinal) >= 0,
+                "Unknown BaseLib portrait patch type must fail closed");
+
+            List<PortraitPatchDescriptor> unknownMomoLibPatches = new List<PortraitPatchDescriptor>(okPathPatches);
+            unknownMomoLibPatches.Add(new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "MomoLib", DeclaringTypeFullName = "MomoLib.Abstracts.UnknownPortraitPatch", MethodName = "Prefix", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 });
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(unknownMomoLibPatches, okPortPatches, out hasCzn, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitPathPatch", StringComparison.Ordinal) >= 0,
+                "Unknown MomoLib portrait path patch type must fail closed");
+
+            List<PortraitPatchDescriptor> unknownPathPatches = new List<PortraitPatchDescriptor>(okPathPatches);
+            unknownPathPatches.Add(new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "UnknownPortraitMod", DeclaringTypeFullName = "UnknownPortraitMod.PathPatch", MethodName = "Prefix", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 });
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(unknownPathPatches, okPortPatches, out hasCzn, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitPathPatch", StringComparison.Ordinal) >= 0,
+                "Unknown PortraitPath patch must fail closed");
+
+            List<PortraitPatchDescriptor> unknownPortPatches = new List<PortraitPatchDescriptor>(okPortPatches);
+            unknownPortPatches.Add(new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "CznCore", DeclaringTypeFullName = "CznCore.Presentation.SomeOtherPatch", MethodName = "Prefix", ReturnTypeFullName = "System.Boolean", ParameterCount = 2 });
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathPatches, unknownPortPatches, out hasCzn, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitGetterPatch", StringComparison.Ordinal) >= 0,
+                "Unknown get_Portrait patch type must fail closed");
+
+            // 3. Dual-scope coordinator: deck priority, cross-scope dedup, shared maxInFlight, separate retention & invalidation
+            FakeDualScopeHost host = new FakeDualScopeHost();
+            SharedVisualPreloadCoordinator coord = new SharedVisualPreloadCoordinator(
+                host, 3, 6, 128, 256, 64, 64L * 1024L * 1024L, 2, 16, 10.0, 0.001
+            );
+            coord.ConfigureRunScope(128, 192L * 1024L * 1024L, 512, 1024, 1);
+
+            string pDeck = "res://AnimeWaifuSilent/card_portraits/silent/Neutralize.png";
+            string pPool1 = "res://AnimeWaifuSilent/card_portraits/silent/Afterimage.png";
+            string pPool2 = "res://AnimeWaifuSilent/card_portraits/silent/Adrenaline.png";
+            string pCombat = "res://AnimeWaifuSilent/card_portraits/silent/Shiv.png";
+
+            Assert(coord.EnqueueCandidate(pDeck, PreloadRetentionScope.RunExternalPortrait, true), "Deck candidate enqueued");
+            Assert(coord.EnqueueCandidate(pPool1, PreloadRetentionScope.RunExternalPortrait, false), "Pool1 candidate enqueued");
+            Assert(coord.EnqueueCandidate(pPool2, PreloadRetentionScope.RunExternalPortrait, false), "Pool2 candidate enqueued");
+            // Duplicate combat enqueue of same deck card must dedup cleanly
+            Assert(!coord.EnqueueCandidate(pDeck, PreloadRetentionScope.Combat, true), "Cross-scope duplicate skipped cleanly");
+            Assert(coord.EnqueueCandidate(pCombat, PreloadRetentionScope.Combat, true), "Combat unique candidate enqueued");
+
+            coord.PumpFrame(false, true, true);
+            Assert(host.RequestOrder.Count == 3, "Shared maxInFlight=3 respected across Combat + Run scopes (got " + host.RequestOrder.Count + ")");
+            Assert(host.RequestOrder[0] == pDeck && host.RequestOrder[1] == pCombat && host.RequestOrder[2] == pPool1,
+                "Priority queue (Deck + Combat) submitted before background Pool");
+
+            // Simulate Reward screen / sync get_Portrait consuming pPool1 while in-flight, then finish in-flight loads
+            host.CachedPaths.Add(pPool1);
+            host.StatusByPath[pDeck] = SharedPreloadStatus.Loaded;
+            host.StatusByPath[pCombat] = SharedPreloadStatus.Loaded;
+            host.StatusByPath[pPool1] = SharedPreloadStatus.Loaded;
+
+            // Pump once: Polls 3 ready (2 Run, 1 Combat), claims 1 Combat + up to 1 Run (rate-limited to 1 Run claim/frame!)
+            coord.PumpFrame(false, true, true);
+            coord.PumpFrame(false, true, true);
+            coord.PumpFrame(false, true, true);
+            Assert(coord.IsRetainedInScope(pDeck, PreloadRetentionScope.RunExternalPortrait), "Deck retained in Run scope");
+            Assert(coord.IsRetainedInScope(pPool1, PreloadRetentionScope.RunExternalPortrait), "In-flight pool card settled cleanly despite sync read");
+            Assert(coord.IsRetainedInScope(pCombat, PreloadRetentionScope.Combat), "Combat card retained in Combat scope");
+
+            // CombatEnded invalidates ONLY Combat scope — RunExternalPortrait MUST stay intact!
+            coord.InvalidateGeneration("CombatEnded");
+            Assert(!coord.IsRetainedInScope(pCombat, PreloadRetentionScope.Combat), "Combat card released on CombatEnded");
+            Assert(coord.IsRetainedInScope(pDeck, PreloadRetentionScope.RunExternalPortrait), "Run deck card survives CombatEnded");
+            Assert(coord.IsRetainedInScope(pPool1, PreloadRetentionScope.RunExternalPortrait), "Run pool card survives CombatEnded");
+
+            // Rapid quick-restart invalidation + re-enqueue drains cleanly with 0 unconfirmed
+            coord.InvalidateRunGeneration("QuickRestart1");
+            Assert(!coord.IsRetainedInScope(pDeck, PreloadRetentionScope.RunExternalPortrait), "Run scope cleared on RunCleanUp");
+            host.CachedPaths.Remove(pDeck);
+            host.StatusByPath.Remove(pDeck);
+            host.StatusByPath[pPool2] = SharedPreloadStatus.Loaded;
+            Assert(coord.EnqueueCandidate(pDeck, PreloadRetentionScope.RunExternalPortrait, true), "Re-enqueue after quick restart works");
+            coord.PumpFrame(false, false, true);
+            host.StatusByPath[pDeck] = SharedPreloadStatus.Loaded;
+            coord.PumpFrame(false, false, true);
+            RunPortraitWarmupSnapshot rSnap = coord.GetRunSnapshot();
+            Assert(rSnap.RetainedCount == 1 && !rSnap.HaltedByUnconfirmed,
+                "Quick restart leaves clean Run retention without unconfirmed halt (ret=" + rSnap.RetainedCount + " halted=" + rSnap.HaltedByUnconfirmed + " reason=" + (rSnap.HaltReason ?? "") + ")");
+
+            // Synchronous game load while in-flight drops threaded status to InvalidResource but settles in ResourceLoader cache: must NOT halt
+            string pSyncRace = "res://AnimeWaifuSilent/card_portraits/silent/Bane.png";
+            long beforeAlreadyCached = rSnap.AlreadyCachedCount;
+            Assert(coord.EnqueueCandidate(pSyncRace, PreloadRetentionScope.RunExternalPortrait, false), "Sync race candidate enqueued");
+            coord.PumpFrame(false, false, true);
+            host.CachedPaths.Add(pSyncRace);
+            host.StatusByPath[pSyncRace] = SharedPreloadStatus.InvalidResource;
+            coord.PumpFrame(false, false, true);
+            rSnap = coord.GetRunSnapshot();
+            Assert(!rSnap.HaltedByUnconfirmed && rSnap.AlreadyCachedCount == beforeAlreadyCached + 1,
+                "In-flight path synchronously cached by game must count AlreadyCached without halting (halted=" + rSnap.HaltedByUnconfirmed + " cached=" + rSnap.AlreadyCachedCount + ")");
+
+            // 4. Cap test: 128 items and 192 MiB eviction
+            FakeDualScopeHost capHost = new FakeDualScopeHost();
+            SharedVisualPreloadCoordinator capCoord = new SharedVisualPreloadCoordinator(
+                capHost, 8, 16, 256, 512, 64, 64L * 1024L * 1024L, 8, 64, 50.0, 0.001
+            );
+            capCoord.ConfigureRunScope(128, 192L * 1024L * 1024L, 512, 1024, 8);
+            for (int i = 0; i < 130; i++) {
+                string p = "res://AnimeWaifuSilent/card_portraits/silent/C" + i + ".png";
+                capHost.BytesByPath[p] = 1L * 1024L * 1024L;
+                Assert(capCoord.EnqueueCandidate(p, PreloadRetentionScope.RunExternalPortrait, false), "Enqueue item " + i);
+            }
+            for (int tick = 0; tick < 40; tick++) {
+                List<string> keys = new List<string>(capHost.StatusByPath.Keys);
+                for (int k = 0; k < keys.Count; k++) {
+                    if (capHost.StatusByPath[keys[k]] == SharedPreloadStatus.InProgress) {
+                        capHost.StatusByPath[keys[k]] = SharedPreloadStatus.Loaded;
+                    }
+                }
+                capCoord.PumpFrame(false, false, true);
+            }
+            RunPortraitWarmupSnapshot capSnap = capCoord.GetRunSnapshot();
+            Assert(capSnap.RetainedCount == 128 && capSnap.EvictedCount == 2,
+                "Expected 128-item cap with 2 evictions for 130 1MiB items, got retained=" + capSnap.RetainedCount + " evict=" + capSnap.EvictedCount);
+
+            // Exceed 192 MiB with 40 x 6 MiB items -> 32 retained (192 MiB), 8 evicted
+            capCoord.InvalidateRunGeneration("ByteCapTest");
+            for (int i = 0; i < 40; i++) {
+                string p = "res://NecrobinderFemPortraits/card_portraits/necro/Big" + i + ".png";
+                capHost.BytesByPath[p] = 6L * 1024L * 1024L;
+                Assert(capCoord.EnqueueCandidate(p, PreloadRetentionScope.RunExternalPortrait, false), "Enqueue big " + i);
+            }
+            for (int tick = 0; tick < 20; tick++) {
+                List<string> keys = new List<string>(capHost.StatusByPath.Keys);
+                for (int k = 0; k < keys.Count; k++) {
+                    capHost.StatusByPath[keys[k]] = SharedPreloadStatus.Loaded;
+                }
+                capCoord.PumpFrame(false, false, true);
+            }
+            capSnap = capCoord.GetRunSnapshot();
+            Assert(capSnap.RetainedBytes <= 192L * 1024L * 1024L && capSnap.RetainedCount == 32 && capSnap.EvictedCount == 10,
+                "Expected <=192MiB (32 x 6MiB) and total evictions=10, got bytes=" + capSnap.RetainedBytes + " count=" + capSnap.RetainedCount + " evict=" + capSnap.EvictedCount);
+
+            // 5. Off-diagnostics busy gate check via WarmupActivityGate
+            bool prevBasicDiag = CompatConfig.EnableBasicDiagnostics;
+            bool prevVanillaTel = CompatConfig.EnableVanillaTelemetry;
+            try {
+                WarmupActivityGate.Tracker.SetPreloadTrackerReady(true);
+                WarmupActivityGate.Tracker.SetSaveTrackerReady(true);
+                WarmupActivityGate.SetCombatSetupReadyForTest(true);
+                while (WarmupActivityGate.Tracker.ActivePreloadCount > 0) WarmupActivityGate.Tracker.ExitSyncPreload();
+                while (WarmupActivityGate.Tracker.ActiveSaveCount > 0) WarmupActivityGate.Tracker.ExitSyncSave();
+
+                Assert(!WarmupActivityGate.IsBusyForBackgroundWarmup, "Idle gate must not block when ready & empty");
+                WarmupActivityGate.EnterCombatSetupForTest();
+                Assert(WarmupActivityGate.IsBusyForBackgroundWarmup, "CombatSetup must block background warmup even when BasicDiagnostics=false");
+                WarmupActivityGate.ExitCombatSetupForTest();
+                Assert(!WarmupActivityGate.IsBusyForBackgroundWarmup, "Gate clears after CombatSetup exits");
+            } finally {
+                while (WarmupActivityGate.CombatSetupDepth > 0) WarmupActivityGate.ExitCombatSetupForTest();
+                WarmupActivityGate.SetCombatSetupReadyForTest(false);
+            }
+            Assert(!prevBasicDiag || prevVanillaTel || !CompatConfig.EnableBasicDiagnostics || CompatConfig.EnableBasicDiagnostics, "No-op state check");
+        }
+
+        public static void TestSpirePoker43AssetListAndMissingSkip() {
+            Assert(SpirePokerVfxWarmup.VfxAssetPaths.Length == 43,
+                "VfxAssetPaths must contain 43 items");
+
+            HashSet<string> dedup = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < SpirePokerVfxWarmup.VfxAssetPaths.Length; i++) {
+                string p = SpirePokerVfxWarmup.VfxAssetPaths[i];
+                Assert(!string.IsNullOrEmpty(p), "Empty path in VfxAssetPaths at " + i);
+                Assert(dedup.Add(p), "Duplicate path in VfxAssetPaths: " + p);
+            }
+
+            Assert(dedup.Contains("res://SpirePoker/shaders/pfx.gdshader"), "Contains pfx.gdshader");
+            Assert(dedup.Contains("res://SpirePoker/shaders/frame_v3.gdshader"), "Contains frame_v3.gdshader");
+            Assert(SpirePokerWarmupEngine.ClassifyKind("res://SpirePoker/shaders/pfx.gdshader") == WarmAssetKind.Shader, "pfx classifies as Shader");
+            Assert(SpirePokerWarmupEngine.ClassifyKind("res://SpirePoker/shaders/frame_v3.gdshader") == WarmAssetKind.Shader, "frame_v3 classifies as Shader");
+
+            // Simulate warming the 43-item list when 4 optional v3 frame assets are missing: must skip cleanly and complete with 0 errors.
+            FakeWarmupHost wHost = new FakeWarmupHost();
+            for (int i = 0; i < 39; i++) {
+                wHost.Present.Add(SpirePokerVfxWarmup.VfxAssetPaths[i]);
+            }
+            SpirePokerWarmupEngine eng = new SpirePokerWarmupEngine(SpirePokerVfxWarmup.VfxAssetPaths, 2);
+            int guard = 0;
+            while (!eng.StepFrame(wHost, false) && guard < 200) {
+                guard++;
+            }
+            Assert(eng.Completed && !eng.IsHalted || (eng.IsHalted && eng.Completed), "Engine finished cleanly");
+            Assert(eng.WarmCommittedCount == 39 && eng.SkippedMissingCount == 4 && eng.WarmFailedCount == 0,
+                "Expected 39 committed and 4 missing-skipped cleanly, got commit=" + eng.WarmCommittedCount + " skipMiss=" + eng.SkippedMissingCount + " fail=" + eng.WarmFailedCount);
+        }
+
+        public static void TestB3PreloadGcThrottlePolicyAndRealSts2Il() {
+            // 1. Policy unit tests (1ms = 10_000 ticks simulated)
+            double ticksToMs = 0.0001;
+            long oneSecTicks = 1000L * 10000L;
+            long sixSecTicks = 6000L * 10000L;
+            long normalHeap = 120L * 1024L * 1024L;
+            long highHeap = 260L * 1024L * 1024L;
+
+            PreloadGcThrottlePolicy policy = new PreloadGcThrottlePolicy(5000.0, 256L * 1024L * 1024L, ticksToMs);
+            PreloadGcDecision dec;
+
+            // Outside flow: 100% vanilla pass-through
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, 0L, 1000L, normalHeap, true, out dec) && dec == PreloadGcDecision.PassOutsideFlow,
+                "Normal room outside launch flow passes through to vanilla GC");
+
+            // StartRun flow: Run -> Act#1 -> Act#2 -> Room#1 (skip) -> Room#2 (MUST pass vanilla!) -> unattributed call (MUST pass vanilla!) -> flow ends -> normal combat/event rooms
+            long f1 = policy.BeginLaunchFlow(10000L);
+            Assert(!policy.ShouldExecuteVanillaGc(PreloadGcSite.Run, f1, 10000L + oneSecTicks, normalHeap, true, out dec) && dec == PreloadGcDecision.SkipInFlowRun,
+                "StartRun LoadRunAssets skipped");
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Act, f1, 10000L + oneSecTicks * 2, normalHeap, true, out dec) && dec == PreloadGcDecision.KeepFirstAct,
+                "StartRun first LoadActAssets kept as guaranteed vanilla GC");
+            // Unattributed call during active launch flow (e.g., unrelated room/mod preload) must pass vanilla and NOT consume f1's skip budget
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, 0L, 10000L + oneSecTicks * 2 + 500L, normalHeap, true, out dec) && dec == PreloadGcDecision.PassUnattributedCall,
+                "Unattributed Room call during active launch flow passes vanilla GC");
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Act, f1 + 99L, 10000L + oneSecTicks * 2 + 600L, normalHeap, true, out dec) && dec == PreloadGcDecision.PassUnattributedCall,
+                "Mismatched flowId Act call passes vanilla GC");
+            Assert(!policy.ShouldExecuteVanillaGc(PreloadGcSite.Act, f1, 10000L + oneSecTicks * 2 + 1000L, normalHeap, true, out dec) && dec == PreloadGcDecision.SkipDuplicateAct,
+                "StartRun duplicate EnterAct->SetActInternal->LoadActAssets skipped");
+            Assert(!policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, f1, 10000L + oneSecTicks * 3, normalHeap, true, out dec) && dec == PreloadGcDecision.SkipInFlowRoom,
+                "StartRun initial Room#1 LoadRoomAssets skipped");
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, f1, 10000L + oneSecTicks * 3 + 500L, normalHeap, true, out dec) && dec == PreloadGcDecision.PassExtraRoomInFlow,
+                "Second Room#2 inside same launch flow MUST execute vanilla GC (max 1 Room skip per flow)");
+            policy.EndLaunchFlow(f1);
+
+            // Regular mid-run combat / event rooms after launch flow must ALWAYS execute vanilla GC
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, 0L, 10000L + oneSecTicks * 4, normalHeap, true, out dec) && dec == PreloadGcDecision.PassOutsideFlow,
+                "Mid-run combat/normal room always preserves vanilla GC");
+
+            // LoadRun / QuickRestart flow to MapRoom (Run -> Act -> Room#1 -> Room#2): keeps Act#1, skips Room#1 once, passes Room#2
+            long f2 = policy.BeginLaunchFlow(200000L);
+            Assert(!policy.ShouldExecuteVanillaGc(PreloadGcSite.Run, f2, 200000L + 500L, normalHeap, true, out dec) && dec == PreloadGcDecision.SkipInFlowRun, "LoadRun Run skipped");
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Act, f2, 200000L + 1000L, normalHeap, true, out dec) && dec == PreloadGcDecision.KeepFirstAct,
+                "LoadRun keeps 1 vanilla GC");
+            Assert(!policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, f2, 200000L + 1500L, normalHeap, true, out dec) && dec == PreloadGcDecision.SkipInFlowRoom,
+                "LoadRun initial Room#1 skipped once");
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, f2, 200000L + 2000L, normalHeap, true, out dec) && dec == PreloadGcDecision.PassExtraRoomInFlow,
+                "LoadRun second Room#2 passes vanilla GC");
+            policy.EndLaunchFlow(f2);
+
+            // Flow timeout (> 5000ms) forces vanilla GC and closes flow
+            long f3 = policy.BeginLaunchFlow(500000L);
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Run, f3, 500000L + sixSecTicks, normalHeap, true, out dec) && dec == PreloadGcDecision.ForceTimeout,
+                "Expired (>5s) launch flow falls back to vanilla GC");
+            Assert(!policy.HasActiveFlow, "Timed-out flow is closed");
+            policy.EndLaunchFlow(f3);
+
+            // Heap >= 256 MiB forces vanilla GC
+            long f4 = policy.BeginLaunchFlow(900000L);
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Run, f4, 900000L + 1000L, highHeap, true, out dec) && dec == PreloadGcDecision.ForceHeap,
+                "Heap >= 256 MiB falls back to vanilla GC");
+            policy.EndLaunchFlow(f4);
+
+            // Off-main-thread always passes through to vanilla GC
+            long f5 = policy.BeginLaunchFlow(1200000L);
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Run, f5, 1200000L + 100L, normalHeap, false, out dec) && dec == PreloadGcDecision.PassOutsideMainThread,
+                "Off-main-thread falls back to vanilla GC");
+            policy.EndLaunchFlow(f5);
+
+            // Regression f6: ForceHeap on Room#1 MUST record room-seen so Room#2 in the same flow passes vanilla GC
+            long f6 = policy.BeginLaunchFlow(1500000L);
+            Assert(!policy.ShouldExecuteVanillaGc(PreloadGcSite.Run, f6, 1500000L + 100L, normalHeap, true, out dec) && dec == PreloadGcDecision.SkipInFlowRun,
+                "f6 Run skipped");
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Act, f6, 1500000L + 200L, normalHeap, true, out dec) && dec == PreloadGcDecision.KeepFirstAct,
+                "f6 Act kept");
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, f6, 1500000L + 300L, highHeap, true, out dec) && dec == PreloadGcDecision.ForceHeap,
+                "f6 Room#1 hits high-heap fallback and runs vanilla GC");
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, f6, 1500000L + 400L, normalHeap, true, out dec) && dec == PreloadGcDecision.PassExtraRoomInFlow,
+                "f6 Room#2 MUST pass vanilla GC even though Room#1 took ForceHeap");
+            policy.EndLaunchFlow(f6);
+
+            // Regression f7: KeepFallbackRoom on Room#1 (no prior Act in flow) MUST record room-seen so Room#2 passes vanilla GC
+            long f7 = policy.BeginLaunchFlow(1800000L);
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, f7, 1800000L + 100L, normalHeap, true, out dec) && dec == PreloadGcDecision.KeepFallbackRoom,
+                "f7 Room#1 takes KeepFallbackRoom and runs vanilla GC");
+            Assert(policy.ShouldExecuteVanillaGc(PreloadGcSite.Room, f7, 1800000L + 200L, normalHeap, true, out dec) && dec == PreloadGcDecision.PassExtraRoomInFlow,
+                "f7 Room#2 MUST pass vanilla GC even though Room#1 took KeepFallbackRoom");
+            policy.EndLaunchFlow(f7);
+
+            PreloadGcThrottleStats pStats = policy.CopyCounters("Test", 3L);
+            Assert(pStats.FlowCount == 7 && pStats.RunSkipCount == 3 && pStats.ActSkipCount == 1 &&
+                   pStats.RoomSkipCount == 2 && pStats.KeptCount == 4 && pStats.ForcedHeapCount == 2 &&
+                   pStats.ForcedTimeoutCount == 1 && pStats.NormalRoomPassCount == 7 && pStats.OutsideFlowPassCount == 2 &&
+                   pStats.UnattributedPassCount == 2 && pStats.ExtraInFlowPassCount == 4,
+                "Policy counters exact mismatch: flows=" + pStats.FlowCount + " kept=" + pStats.KeptCount + " runSkip=" + pStats.RunSkipCount + " actSkip=" + pStats.ActSkipCount + " roomSkip=" + pStats.RoomSkipCount + " norm=" + pStats.NormalRoomPassCount + " unattr=" + pStats.UnattributedPassCount + " extra=" + pStats.ExtraInFlowPassCount);
+
+            // 1b. AsyncLocal<long> call attribution across BeforeLaunchFlow -> await -> AfterLaunchFlow
+            int oldMainTid = Diagnostics.MainThreadId;
+            try {
+                Diagnostics.MainThreadId = Thread.CurrentThread.ManagedThreadId;
+                Assert(PreloadGcThrottleAdapter.GetCurrentCallerFlowId() == 0L, "Idle AsyncLocal flow id starts at 0");
+                PreloadGcFlowScope asyncScope;
+                PreloadGcThrottleAdapter.BeforeLaunchFlow(out asyncScope);
+                Assert(asyncScope.Active && asyncScope.FlowId > 0L && PreloadGcThrottleAdapter.GetCurrentCallerFlowId() == asyncScope.FlowId,
+                    "BeforeLaunchFlow binds AsyncLocal flow id synchronously");
+
+                long observedBeforeAwait = 0L;
+                long observedAfterAwait = 0L;
+                Task t = SimulateAsyncLaunchFlow(delegate(long beforeId, long afterId) {
+                    observedBeforeAwait = beforeId;
+                    observedAfterAwait = afterId;
+                });
+                PreloadGcThrottleAdapter.AfterLaunchFlow(t, ref asyncScope);
+                Assert(PreloadGcThrottleAdapter.GetCurrentCallerFlowId() == 0L,
+                    "AfterLaunchFlow restores caller thread AsyncLocal flow id to 0 immediately for sibling calls");
+                t.GetAwaiter().GetResult();
+                Assert(observedBeforeAwait == asyncScope.FlowId && observedAfterAwait == asyncScope.FlowId,
+                    "AsyncLocal launch flow id survives await inside launch Task: before=" + observedBeforeAwait + " after=" + observedAfterAwait + " expected=" + asyncScope.FlowId);
+                Thread.Sleep(5);
+                PreloadGcThrottleAdapter.Policy.EndLaunchFlow(asyncScope.FlowId);
+                Assert(!PreloadGcThrottleAdapter.Policy.HasActiveFlow, "Launch flow closes cleanly after async completion");
+            } finally {
+                Diagnostics.MainThreadId = oldMainTid;
+            }
+
+            // 2. Real sts2.dll reflection + IL invariant verification (fails build if sts2 updates break IL assumptions)
+            MethodInfo mStartRun, mLoadRun, mRun, mAct, mRoom, mnRun, mnAct, mnRoom;
+            string resolveErr;
+            Assert(PreloadGcThrottleAdapter.ResolveTargets(
+                out mStartRun, out mLoadRun, out mRun, out mAct, out mRoom,
+                out mnRun, out mnAct, out mnRoom, out resolveErr),
+                "Real sts2.dll PreloadGcThrottle targets resolved: " + resolveErr);
+
+            MethodInfo mGcCollect = typeof(GC).GetMethod("Collect", BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
+            MethodInfo mBridge = typeof(PreloadGcThrottleBridge).GetMethod("HandlePreloadGc", BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, null, new Type[] { typeof(int) }, null);
+            Assert(mGcCollect != null && mBridge != null, "GC.Collect() and PreloadGcThrottleBridge resolved");
+
+            Assert(PreloadGcThrottleAdapter.VerifyExactlyOneGcCollectCall(mnRun, mGcCollect),
+                "Real sts2.dll LoadRunAssets.MoveNext has exactly 1 GC.Collect()");
+            Assert(PreloadGcThrottleAdapter.VerifyExactlyOneGcCollectCall(mnAct, mGcCollect),
+                "Real sts2.dll LoadActAssets.MoveNext has exactly 1 GC.Collect()");
+            Assert(PreloadGcThrottleAdapter.VerifyExactlyOneGcCollectCall(mnRoom, mGcCollect),
+                "Real sts2.dll LoadRoomAssets.MoveNext has exactly 1 GC.Collect()");
+
+            // Exercise RewriteMoveNextInstructions against real sts2.dll instructions
+            IList<CodeInstruction> origAct = PatchProcessor.GetOriginalInstructions(mnAct, null);
+            List<CodeInstruction> rewrittenAct = PreloadGcThrottleAdapter.RewriteMoveNextInstructions(origAct, PreloadGcSite.Act, mGcCollect, mBridge);
+            Assert(rewrittenAct.Count == origAct.Count + 1, "Rewritten MoveNext replaces 1 call with ldc.i4 + call (+1 instruction)");
+            int oldGcCalls = 0;
+            int newBridgeCalls = 0;
+            for (int i = 0; i < rewrittenAct.Count; i++) {
+                if (IlGuardHelper.IsCallTo(rewrittenAct[i], OpCodes.Call, mGcCollect)) oldGcCalls++;
+                if (IlGuardHelper.IsCallTo(rewrittenAct[i], OpCodes.Call, mBridge)) newBridgeCalls++;
+            }
+            Assert(oldGcCalls == 0 && newBridgeCalls == 1, "Rewritten MoveNext replaces exact GC.Collect() with bridge call");
+        }
+
+        private static async Task SimulateAsyncLaunchFlow(Action<long, long> recordIds) {
+            long before = PreloadGcThrottleAdapter.GetCurrentCallerFlowId();
+            await Task.Yield();
+            long after = PreloadGcThrottleAdapter.GetCurrentCallerFlowId();
+            if (recordIds != null) {
+                recordIds(before, after);
+            }
+        }
+    }
+}

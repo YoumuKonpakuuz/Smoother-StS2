@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <LangVersion>5</LangVersion>
+    <Version>1.0.0-beta.5</Version>
+    <InformationalVersion>1.0.0-beta.5</InformationalVersion>
+    <ImplicitUsings>false</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>Sts2PerfCompatFix</AssemblyName>
+    <RootNamespace>Sts2PerfCompatFix</RootNamespace>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Sts2ManagedDir Condition="'$(Sts2ManagedDir)' == '' and '$(STS2_MANAGED_DIR)' != ''">$(STS2_MANAGED_DIR)</Sts2ManagedDir>
+    <Sts2ManagedDir Condition="'$(Sts2ManagedDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2ManagedDir>
+    <Sts2BaseLibDir Condition="'$(Sts2BaseLibDir)' == '' and '$(STS2_BASELIB_DIR)' != ''">$(STS2_BASELIB_DIR)</Sts2BaseLibDir>
+    <Sts2BaseLibDir Condition="'$(Sts2BaseLibDir)' == ''">C:\Program Files (x86)\Steam\steamapps\workshop\content\2868840\3737335127\BaseLib</Sts2BaseLibDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(CrashCaptureIdentityFile)' != ''">
+    <DefineConstants>$(DefineConstants);CRASH_CAPTURE_PINNED</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SpinePtrcallPocIdentityFile)' != ''">
+    <DefineConstants>$(DefineConstants);SPINE_PTRCALL_POC_PINNED</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="src\**\*.cs" />
+    <Compile Include="$(CrashCaptureIdentityFile)" Condition="'$(CrashCaptureIdentityFile)' != ''" />
+    <Compile Include="$(SpinePtrcallPocIdentityFile)" Condition="'$(SpinePtrcallPocIdentityFile)' != ''" />
+    <Reference Include="sts2">
+      <HintPath>$(Sts2ManagedDir)\sts2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GodotSharp">
+      <HintPath>$(Sts2ManagedDir)\GodotSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(Sts2ManagedDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="BaseLib">
+      <HintPath>$(Sts2BaseLibDir)\BaseLib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

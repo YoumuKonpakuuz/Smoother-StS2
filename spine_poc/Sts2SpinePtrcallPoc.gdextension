@@ -1,0 +1,7 @@
+[configuration]
+entry_symbol = "sts2_spine_poc_entry"
+compatibility_minimum = "4.1"
+
+[libraries]
+windows.release.x86_64 = "Sts2SpinePtrcallPoc.dll"
+windows.debug.x86_64 = "Sts2SpinePtrcallPoc.dll"

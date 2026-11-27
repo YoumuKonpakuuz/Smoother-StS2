@@ -1,0 +1,39 @@
+name: Bug / Hitch Report (缺陷与卡顿反馈)
+description: Report a bug, compatibility issue, or hitch / 反馈 Bug、兼容冲突或卡顿问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **Privacy Notice / 隐私提醒**
+        Before pasting logs, please **redact your Windows username (`C:\Users\<YOUR_NAME>\...`), Steam ID, and full local save paths**. Do **not** upload raw `.dmp` crash dumps or entire save folders.
+        贴入日志前，请务必**打码或删除 Windows 用户名（`C:\Users\<你的用户名>\...`）、Steam ID 及完整本地存档路径**；请勿直接上传原始 `.dmp` 或完整存档文件夹。
+  - type: input
+    id: versions
+    attributes:
+      label: Game & Mod Versions / 游戏与模组版本
+      description: Slay the Spire 2 version, BaseLib version, and Smoother StS2 (Sts2PerfCompatFix) version or SHA-256
+      placeholder: "e.g. STS2 v0.114.0 | BaseLib 3.4.8 | Sts2PerfCompatFix 1.0.0-beta.5"
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Installed Mods / 已启用模组列表
+      placeholder: "List other mods enabled alongside Smoother StS2 (especially SpirePoker, RegentCardsAnimeRework, RegentFX, GensokyoSpire, etc.)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps & Behavior / 复现步骤与现象
+      placeholder: "Describe what happened and how to reproduce it."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Log Excerpts / 脱敏后的日志片段
+      description: Optional excerpts from `godot.log` or `hitch_diag_*.log` (redact usernames, Steam IDs, and save paths!).
+      render: text
