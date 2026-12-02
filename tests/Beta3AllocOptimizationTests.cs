@@ -160,7 +160,7 @@ namespace Sts2PerfCompatFix.Tests {
                 Dictionary<string, string> locZhs = PerfModConfig.BuildLocalizedEntries("STS2PERFCOMPATFIX-", "zhs");
                 Dictionary<string, string> locZht = PerfModConfig.BuildLocalizedEntries("STS2PERFCOMPATFIX-", "zht");
                 Dictionary<string, string> locEng = PerfModConfig.BuildLocalizedEntries("STS2PERFCOMPATFIX-", "eng");
-                Assert(locZhs.Count == 71 && locZht.Count == 71 && locEng.Count == 71, "Expected 71 localized entries");
+                Assert(locZhs.Count == 65 && locZht.Count == 65 && locEng.Count == 65, "Expected 65 localized entries");
                 string masterKey = "STS2PERFCOMPATFIX-" + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableCombatHookCapacity") + ".title";
                 Assert(locZhs.ContainsKey(masterKey) && locZht.ContainsKey(masterKey) && locEng.ContainsKey(masterKey),
                     "Missing localization key for consolidated EnableCombatHookCapacity");

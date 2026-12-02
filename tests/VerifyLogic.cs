@@ -489,7 +489,7 @@ namespace Sts2PerfCompatFix.Tests {
                 return 0;
             }
 
-            Console.WriteLine("=== Sts2PerfCompatFix 1.0.0-beta.6 Verification (.NET 9 Test Suite) ===");
+            Console.WriteLine("=== Sts2PerfCompatFix 1.0.0-beta.7 Verification (.NET 9 Test Suite) ===");
             RunTest("R01_QuickRestart_RealExecutionBoundaryAndRestartAsync", TestR01QuickRestartExecutionBoundary);
             RunTest("R01_QuickRestartCache_OwnerProfileAndEdgeCases", TestQuickRestartCacheStateMachine);
             RunTest("R02_SignatureChecksAndDegradedVsRollback", TestR02SignaturesAndDegraded);
@@ -1430,8 +1430,8 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestB104CompatConfigOverrides() {
-            Assert(CompatConfig.ModVersion == "1.0.0-beta.6" && CompatConfig.BatchTag == "beta",
-                "Expected 1.0.0-beta.6 (beta) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
+            Assert(CompatConfig.ModVersion == "1.0.0-beta.7" && CompatConfig.BatchTag == "beta",
+                "Expected 1.0.0-beta.7 (beta) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
 
             CompatConfig.ResetDefaults();
             Assert(CompatConfig.EnableSpirePokerFxWarmup && CompatConfig.EnableSpirePokerAdapter && CompatConfig.EnableQuickRestartAdapter,
@@ -2495,8 +2495,6 @@ namespace Sts2PerfCompatFix.Tests {
                 "EnableRichTextSineFastPath",
                 "EnableSpirePokerOptimization",
                 "EnableQuickRestartAdapter",
-                "EnableAnimeWaifuSilentAdapter",
-                "EnableNecrobinderPortraitsAdapter",
                 "EnableRegentFontLookup",
                 "EnableRegentFxDemandGate"
             };
@@ -2512,7 +2510,9 @@ namespace Sts2PerfCompatFix.Tests {
                 "EnableCombatPlayersSnapshot",
                 "EnableCardModelPileFastPath",
                 "EnableControllerInputsCache",
-                "EnableCombatModSubscribersFastPath"
+                "EnableCombatModSubscribersFastPath",
+                "EnableAnimeWaifuSilentAdapter",
+                "EnableNecrobinderPortraitsAdapter"
             };
             for (int r = 0; r < retiredProps.Length; r++) {
                 Assert(cfgType.GetProperty(retiredProps[r], BindingFlags.Public | BindingFlags.Static) == null,
@@ -2568,7 +2568,7 @@ namespace Sts2PerfCompatFix.Tests {
             }
 
             PropertyInfo[] allPublicStatic = cfgType.GetProperties(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
-            Assert(allPublicStatic.Length == 22, "Expected 11 default-ON, 4 experimental and 7 diagnostic settings, got " + allPublicStatic.Length);
+            Assert(allPublicStatic.Length == 20, "Expected 9 default-ON, 4 experimental and 7 diagnostic settings, got " + allPublicStatic.Length);
             Assert(cfgType.GetProperty("EnableCrashDiagnostics").GetCustomAttributes(typeof(BaseLib.Config.ConfigVisibleIfAttribute), false).Length == 0,
                 "Crash diagnostics can be enabled independently of other logging.");
             Assert(CrashDiagnostics.SnapshotForIsolation() == "Off:0:0", "Default-off diagnostics do not start a helper.");
@@ -2612,7 +2612,7 @@ namespace Sts2PerfCompatFix.Tests {
             expectedOrder.AddRange(optProps);
             expectedOrder.AddRange(expProps);
             expectedOrder.AddRange(diagProps);
-            Assert(actualMembers.Count == expectedOrder.Count, "BaseLib exposes the 22 configured settings in expected order");
+            Assert(actualMembers.Count == expectedOrder.Count, "BaseLib exposes the 20 configured settings in expected order");
             for (int i = 0; i < expectedOrder.Count; i++) {
                 Assert(actualMembers[i].Name == expectedOrder[i], "BaseLib UI member order at " + i + ": " + actualMembers[i].Name);
             }
@@ -2642,8 +2642,14 @@ namespace Sts2PerfCompatFix.Tests {
             Dictionary<string, string> locZht = PerfModConfig.BuildLocalizedEntries(testPrefix, "zht");
             Dictionary<string, string> locEng = PerfModConfig.BuildLocalizedEntries(testPrefix, "eng");
 
-            Assert(locZhs.Count == 71 && locZht.Count == 71 && locEng.Count == 71,
-                "Expected 71 localized entries (1 mod_title + 4 sections + 22*3 options), got zhs=" + locZhs.Count);
+            Assert(locZhs.Count == 65 && locZht.Count == 65 && locEng.Count == 65,
+                "Expected 65 localized entries (1 mod_title + 4 sections + 20*3 options), got zhs=" + locZhs.Count);
+            string[] retiredLocKeys = new string[] { "EnableAnimeWaifuSilentAdapter", "EnableNecrobinderPortraitsAdapter" };
+            for (int r = 0; r < retiredLocKeys.Length; r++) {
+                string slug = testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify(retiredLocKeys[r]);
+                Assert(!locZhs.ContainsKey(slug + ".title") && !locZht.ContainsKey(slug + ".title") && !locEng.ContainsKey(slug + ".title"),
+                    "Retired portrait guard key must not be localized: " + retiredLocKeys[r]);
+            }
             Assert(locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableHarmonyModuleCache") + ".title"] == "缓存Mod归属" &&
                    locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableGodotStringNameAsciiFastPath") + ".title"] == "优化节点名转换分配逻辑",
                 "General optimization titles match the approved player-facing wording");
@@ -3104,7 +3110,7 @@ namespace Sts2PerfCompatFix.Tests {
                 bool hasPck = root.GetProperty("has_pck").GetBoolean();
                 bool hasDll = root.GetProperty("has_dll").GetBoolean();
                 if (id != "Sts2PerfCompatFix" || name != "综合模组优化" || author != "Marisa666" ||
-                    version != "1.0.0-beta.6" || hasPck || !hasDll) {
+                    version != "1.0.0-beta.7" || hasPck || !hasDll) {
                     throw new InvalidOperationException("Manifest metadata validation failed.");
                 }
                 MegaCrit.Sts2.Core.Debug.SemanticVersion parsedVer;
@@ -3323,7 +3329,7 @@ namespace Sts2PerfCompatFix.Tests {
             string tmpDir = Path.Combine(Path.GetTempPath(), "sts2_pkg_gate_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmpDir);
             try {
-                string cleanJson = "{\n  \"id\": \"Sts2PerfCompatFix\",\n  \"name\": \"综合模组优化\",\n  \"author\": \"Marisa666\",\n  \"version\": \"1.0.0-beta.6\",\n  \"has_pck\": false,\n  \"has_dll\": true\n}\n";
+                string cleanJson = "{\n  \"id\": \"Sts2PerfCompatFix\",\n  \"name\": \"综合模组优化\",\n  \"author\": \"Marisa666\",\n  \"version\": \"1.0.0-beta.7\",\n  \"has_pck\": false,\n  \"has_dll\": true\n}\n";
                 System.Text.UTF8Encoding noBom = new System.Text.UTF8Encoding(false);
                 System.Text.UTF8Encoding withBom = new System.Text.UTF8Encoding(true);
 

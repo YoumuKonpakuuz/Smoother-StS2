@@ -301,6 +301,18 @@ namespace Sts2PerfCompatFix.Tests {
                        !CompatConfig.EnableSpirePokerSilhouetteMaskFastPath &&
                        CompatConfig.SpirePokerSilhouetteDisabledReason == "Disabled(LocalOverrideOff)",
                     "Local cfg Disable beats preserved True opt-in and default ON cleanly");
+
+                // 5. Retired beta.7 portrait guard keys are ignored in local cfg & omitted from summary
+                int retApp, retIgn;
+                CompatConfig.ApplyConfigLines(new string[] {
+                    "EnableAnimeWaifuSilentAdapter=false",
+                    "EnableNecrobinderPortraitsAdapter=false"
+                }, out retApp, out retIgn);
+                Assert(retApp == 0 && retIgn == 2, "Retired portrait guard keys in local cfg must be ignored (got app=" + retApp + " ign=" + retIgn + ")");
+                string summary = CompatConfig.BuildEffectiveSummary("Vulkan");
+                Assert(summary.IndexOf("AWS=", StringComparison.Ordinal) < 0 &&
+                       summary.IndexOf("NFP=", StringComparison.Ordinal) < 0,
+                    "Effective summary must not expose retired AWS=/NFP= tags: " + summary);
             } finally {
                 foreach (KeyValuePair<string, string> kv in savedEnv) {
                     Environment.SetEnvironmentVariable(kv.Key, kv.Value);
@@ -581,6 +593,38 @@ namespace Sts2PerfCompatFix.Tests {
                     "Original legacy cfg untouched and BaseLib skipped when temp write fails");
                 PerfModConfig.ResetStaticDefaultsForTest();
                 CompatConfig.ResetDefaults();
+
+                // 3i. beta.6 -> beta.7 retirement migration (strips AWS/NFP with BOM-safe input, preserves active keys & backup)
+                string cfgBeta6 = Path.Combine(tmpDir, "beta6_to_beta7_bom.cfg");
+                string subBeta6 = PerfModConfig.GetBeta5SubPrefsPath(cfgBeta6);
+                string bakBeta6 = cfgBeta6 + ".pre-beta5.bak";
+                string b6JsonText = "{\n" +
+                    "  \"EnableSpirePokerOptimization\": \"False\",\n" +
+                    "  \"EnableAnimeWaifuSilentAdapter\": \"True\",\n" +
+                    "  \"EnableNecrobinderPortraitsAdapter\": \"False\",\n" +
+                    "  \"EnableRunExternalPortraitWarmup\": \"True\"\n" +
+                    "}";
+                byte[] utf8BomPrefix = new byte[] { 0xEF, 0xBB, 0xBF };
+                byte[] b6JsonBytes = Encoding.UTF8.GetBytes(b6JsonText);
+                byte[] b6BomBytes = new byte[utf8BomPrefix.Length + b6JsonBytes.Length];
+                Buffer.BlockCopy(utf8BomPrefix, 0, b6BomBytes, 0, utf8BomPrefix.Length);
+                Buffer.BlockCopy(b6JsonBytes, 0, b6BomBytes, utf8BomPrefix.Length, b6JsonBytes.Length);
+                File.WriteAllBytes(cfgBeta6, b6BomBytes);
+
+                string b7Note;
+                Assert(PerfModConfig.MigrateBeta5UserConfigFile(cfgBeta6, subBeta6, out b7Note) &&
+                       b7Note == "Beta5Migrated(Removed=2,PreservedOptIn=0)",
+                    "beta.6 -> beta.7 migration strips both retired AWS/NFP keys: " + b7Note);
+                Assert(File.Exists(bakBeta6) && System.Linq.Enumerable.SequenceEqual(File.ReadAllBytes(bakBeta6), b6BomBytes),
+                    ".pre-beta5.bak created with exact original BOM bytes on beta.6 -> beta.7 upgrade");
+                Dictionary<string, string> d7 = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cfgBeta6, Encoding.UTF8));
+                Assert(!d7.ContainsKey("EnableAnimeWaifuSilentAdapter") &&
+                       !d7.ContainsKey("EnableNecrobinderPortraitsAdapter") &&
+                       d7["EnableSpirePokerOptimization"] == "False" &&
+                       d7["EnableRunExternalPortraitWarmup"] == "True",
+                    "Both retired AWS/NFP keys removed while active master=False and B1=True remain intact");
+                Assert(!PerfModConfig.MigrateBeta5UserConfigFile(cfgBeta6, subBeta6, out b7Note) && b7Note == "NoRetiredKeys",
+                    "beta.7 migration is idempotent on second run");
 
                 // 4. Local mod-directory config file is untouched by BaseLib user cfg migration
                 string localModCfg = Path.Combine(tmpDir, "local_mod.cfg");

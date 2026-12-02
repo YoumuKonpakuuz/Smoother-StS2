@@ -154,14 +154,6 @@ namespace Sts2PerfCompatFix {
                 QuickRestartAdapter.TryInstall(asm, _registry);
                 return true;
             }
-            if (string.Equals(name, "AnimeWaifuSilent", StringComparison.OrdinalIgnoreCase)) {
-                PortraitUiAdapter.TryInstallAnimeWaifuSilent(asm, _registry);
-                return true;
-            }
-            if (string.Equals(name, "NecrobinderFemPortraits", StringComparison.OrdinalIgnoreCase)) {
-                PortraitUiAdapter.TryInstallNecrobinderPortraits(asm, _registry);
-                return true;
-            }
             if (string.Equals(name, "SpirePoker", StringComparison.OrdinalIgnoreCase)) {
                 SpirePokerAdapter.TryInstall(asm, _registry, allowSpirePokerWarmup);
                 SpirePokerLiteralCacheAdapter.TryInstall(asm, _registry);

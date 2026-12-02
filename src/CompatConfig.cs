@@ -5,7 +5,7 @@ using System.Text;
 
 namespace Sts2PerfCompatFix {
     internal static class CompatConfig {
-        public const string ModVersion = "1.0.0-beta.6";
+        public const string ModVersion = "1.0.0-beta.7";
         public const string BatchTag = "beta";
         public const bool HotReloadSupported = false;
 
@@ -15,8 +15,6 @@ namespace Sts2PerfCompatFix {
             public bool SpAdapter;
             public bool CombatAllocMaster;
             public bool QuickRestart;
-            public bool AnimeWaifuSilent;
-            public bool NecrobinderPortraits;
             public bool SpineAutoPlayer;
             public bool BasicDiag;
             public bool DetailedHitch;
@@ -52,8 +50,6 @@ namespace Sts2PerfCompatFix {
                 v.SpAdapter = true;
                 v.CombatAllocMaster = true;
                 v.QuickRestart = true;
-                v.AnimeWaifuSilent = true;
-                v.NecrobinderPortraits = true;
                 v.SpineAutoPlayer = true;
                 v.BasicDiag = false;
                 v.DetailedHitch = false;
@@ -91,8 +87,6 @@ namespace Sts2PerfCompatFix {
             public bool? SpAdapter;
             public bool? CombatAllocMaster;
             public bool? QuickRestart;
-            public bool? AnimeWaifuSilent;
-            public bool? NecrobinderPortraits;
             public bool? SpineAutoPlayer;
             public bool? BasicDiag;
             public bool? DetailedHitch;
@@ -146,8 +140,6 @@ namespace Sts2PerfCompatFix {
         public static bool EnableCombatAllocOptimization { get; private set; }
         public static bool EnableSpirePokerFxWarmup { get; private set; }
         public static bool EnableQuickRestartAdapter { get; private set; }
-        public static bool EnableAnimeWaifuSilentAdapter { get; private set; }
-        public static bool EnableNecrobinderPortraitsAdapter { get; private set; }
         public static bool EnableSpineAutoPlayerAdapter { get; private set; }
         public static bool EnableSpirePokerAdapter { get; private set; }
 
@@ -253,6 +245,52 @@ namespace Sts2PerfCompatFix {
             bool enableClrGcTelemetry,
             bool enableCombatPerfTelemetry
         ) {
+            ApplyBeta7UiValues(
+                sourceTag,
+                enableHarmonyModuleCache,
+                enableGodotStringNameAsciiFastPath,
+                enableSpineAutoPlayerAdapter,
+                enableCombatAllocOptimization,
+                enableRichTextSineFastPath,
+                enableSpirePokerOptimization,
+                enableQuickRestartAdapter,
+                enableRegentFontLookup,
+                enableRegentFxDemandGate,
+                enableSharedVisualPreload,
+                enableSpineReadbackBypass,
+                enableRunExternalPortraitWarmup,
+                enablePreloadGcThrottle,
+                enableBasicDiagnostics,
+                enableDetailedHitchTrace,
+                enableVanillaTelemetry,
+                enableCombatSolverTelemetry,
+                enableClrGcTelemetry,
+                enableCombatPerfTelemetry
+            );
+        }
+
+        public static void ApplyBeta7UiValues(
+            string sourceTag,
+            bool enableHarmonyModuleCache,
+            bool enableGodotStringNameAsciiFastPath,
+            bool enableSpineAutoPlayerAdapter,
+            bool enableCombatAllocOptimization,
+            bool enableRichTextSineFastPath,
+            bool enableSpirePokerOptimization,
+            bool enableQuickRestartAdapter,
+            bool enableRegentFontLookup,
+            bool enableRegentFxDemandGate,
+            bool enableSharedVisualPreload,
+            bool enableSpineReadbackBypass,
+            bool enableRunExternalPortraitWarmup,
+            bool enablePreloadGcThrottle,
+            bool enableBasicDiagnostics,
+            bool enableDetailedHitchTrace,
+            bool enableVanillaTelemetry,
+            bool enableCombatSolverTelemetry,
+            bool enableClrGcTelemetry,
+            bool enableCombatPerfTelemetry
+        ) {
             ConfigValues defaults = ConfigValues.CreateDefaults();
             _baseValues.SpirePokerMaster = enableSpirePokerOptimization;
             _baseValues.SpFxWarmup = defaults.SpFxWarmup;
@@ -268,8 +306,6 @@ namespace Sts2PerfCompatFix {
             _baseValues.CombatModSubscribersFastPath = defaults.CombatModSubscribersFastPath;
 
             _baseValues.QuickRestart = enableQuickRestartAdapter;
-            _baseValues.AnimeWaifuSilent = enableAnimeWaifuSilentAdapter;
-            _baseValues.NecrobinderPortraits = enableNecrobinderPortraitsAdapter;
             _baseValues.SpineAutoPlayer = enableSpineAutoPlayerAdapter;
             _baseValues.SharedVisualPreload = enableSharedVisualPreload;
             _baseValues.HarmonyModuleCache = enableHarmonyModuleCache;
@@ -895,8 +931,6 @@ namespace Sts2PerfCompatFix {
             _baseValues.SpFxWarmup = enableSpirePokerOptimization;
             _baseValues.SpAdapter = enableSpirePokerOptimization;
             _baseValues.QuickRestart = enableQuickRestartAdapter;
-            _baseValues.AnimeWaifuSilent = enableAnimeWaifuSilentAdapter;
-            _baseValues.NecrobinderPortraits = enableNecrobinderPortraitsAdapter;
             _baseValues.SpineAutoPlayer = enableSpineAutoPlayerAdapter;
             _baseValues.SharedVisualPreload = enableSharedVisualPreload;
             _baseValues.HarmonyModuleCache = enableHarmonyModuleCache;
@@ -1042,12 +1076,6 @@ namespace Sts2PerfCompatFix {
             }
             if (string.Equals(key, "EnableQuickRestartAdapter", StringComparison.OrdinalIgnoreCase)) {
                 if (!TryParseBool(val, out b)) return false; target.QuickRestart = b; return true;
-            }
-            if (string.Equals(key, "EnableAnimeWaifuSilentAdapter", StringComparison.OrdinalIgnoreCase)) {
-                if (!TryParseBool(val, out b)) return false; target.AnimeWaifuSilent = b; return true;
-            }
-            if (string.Equals(key, "EnableNecrobinderPortraitsAdapter", StringComparison.OrdinalIgnoreCase)) {
-                if (!TryParseBool(val, out b)) return false; target.NecrobinderPortraits = b; return true;
             }
             if (string.Equals(key, "EnableSpineAutoPlayerAdapter", StringComparison.OrdinalIgnoreCase)) {
                 if (!TryParseBool(val, out b)) return false; target.SpineAutoPlayer = b; return true;
@@ -1272,8 +1300,6 @@ namespace Sts2PerfCompatFix {
             bool reqCombatMaster = ResolveBool(_localOverrides.CombatAllocMaster, envCombatMaster, null, _baseValues.CombatAllocMaster);
 
             EnableQuickRestartAdapter = _localOverrides.QuickRestart.HasValue ? _localOverrides.QuickRestart.Value : _baseValues.QuickRestart;
-            EnableAnimeWaifuSilentAdapter = _localOverrides.AnimeWaifuSilent.HasValue ? _localOverrides.AnimeWaifuSilent.Value : _baseValues.AnimeWaifuSilent;
-            EnableNecrobinderPortraitsAdapter = _localOverrides.NecrobinderPortraits.HasValue ? _localOverrides.NecrobinderPortraits.Value : _baseValues.NecrobinderPortraits;
             EnableSpineAutoPlayerAdapter = _localOverrides.SpineAutoPlayer.HasValue ? _localOverrides.SpineAutoPlayer.Value : _baseValues.SpineAutoPlayer;
 
             bool reqBasic = _localOverrides.BasicDiag.HasValue ? _localOverrides.BasicDiag.Value : _baseValues.BasicDiag;
@@ -1526,8 +1552,6 @@ namespace Sts2PerfCompatFix {
             sb.Append(",SP=").Append(EnableSpirePokerAdapter);
             sb.Append(",CombatAlloc=").Append(EnableCombatAllocOptimization);
             sb.Append(",QR=").Append(EnableQuickRestartAdapter);
-            sb.Append(",AWS=").Append(EnableAnimeWaifuSilentAdapter);
-            sb.Append(",NFP=").Append(EnableNecrobinderPortraitsAdapter);
             sb.Append(",Spine=").Append(EnableSpineAutoPlayerAdapter).Append("]");
             sb.Append(" diag[Basic=").Append(EnableBasicDiagnostics);
             sb.Append(",Hitch=").Append(EnableDetailedHitchTrace);

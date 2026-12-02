@@ -56,12 +56,6 @@ namespace Sts2PerfCompatFix {
         public static bool EnableQuickRestartAdapter { get; set; }
 
         [ConfigHoverTip(true)]
-        public static bool EnableAnimeWaifuSilentAdapter { get; set; }
-
-        [ConfigHoverTip(true)]
-        public static bool EnableNecrobinderPortraitsAdapter { get; set; }
-
-        [ConfigHoverTip(true)]
         public static bool EnableRegentFontLookup { get; set; }
 
         [ConfigHoverTip(true)]
@@ -122,8 +116,6 @@ namespace Sts2PerfCompatFix {
 
             EnableSpirePokerOptimization = true;
             EnableQuickRestartAdapter = true;
-            EnableAnimeWaifuSilentAdapter = true;
-            EnableNecrobinderPortraitsAdapter = true;
 
             EnableSharedVisualPreload = false;
             EnableCombatHookCapacity = true;
@@ -157,8 +149,6 @@ namespace Sts2PerfCompatFix {
 
             EnableSpirePokerOptimization = true;
             EnableQuickRestartAdapter = true;
-            EnableAnimeWaifuSilentAdapter = true;
-            EnableNecrobinderPortraitsAdapter = true;
 
             EnableSharedVisualPreload = false;
             EnableCombatHookCapacity = true;
@@ -374,8 +364,6 @@ namespace Sts2PerfCompatFix {
                     }
                 }
                 if (TryReadBoolKey(dict, "EnableQuickRestartAdapter", out b)) EnableQuickRestartAdapter = b;
-                if (TryReadBoolKey(dict, "EnableAnimeWaifuSilentAdapter", out b)) EnableAnimeWaifuSilentAdapter = b;
-                if (TryReadBoolKey(dict, "EnableNecrobinderPortraitsAdapter", out b)) EnableNecrobinderPortraitsAdapter = b;
                 if (TryReadBoolKey(dict, "EnableRegentFontLookup", out b)) EnableRegentFontLookup = b;
                 if (TryReadBoolKey(dict, "EnableRegentFxDemandGate", out b)) EnableRegentFxDemandGate = b;
                 if (TryReadBoolKey(dict, "EnableSharedVisualPreload", out b)) EnableSharedVisualPreload = b;
@@ -447,6 +435,11 @@ namespace Sts2PerfCompatFix {
             "EnableCombatModSubscribersFastPath"
         };
 
+        private static readonly string[] Beta7RetiredKeys = new string[] {
+            "EnableAnimeWaifuSilentAdapter",
+            "EnableNecrobinderPortraitsAdapter"
+        };
+
         internal static bool MigrateBeta5UserConfigFile(string cfgPath, string subPrefsPath, out string note) {
             return MigrateBeta5UserConfigFile(cfgPath, subPrefsPath, null, out note);
         }
@@ -510,6 +503,13 @@ namespace Sts2PerfCompatFix {
                 string foundKey;
                 string foundVal;
                 if (TryFindKeyIgnoreCase(dict, Beta5GraduatedRetiredKeys[i], out foundKey, out foundVal) && foundKey != null) {
+                    keysToRemove.Add(foundKey);
+                }
+            }
+            for (int i = 0; i < Beta7RetiredKeys.Length; i++) {
+                string foundKey;
+                string foundVal;
+                if (TryFindKeyIgnoreCase(dict, Beta7RetiredKeys[i], out foundKey, out foundVal) && foundKey != null) {
                     keysToRemove.Add(foundKey);
                 }
             }
@@ -857,7 +857,7 @@ namespace Sts2PerfCompatFix {
 
         private static void SyncToCompatConfig(string sourceTag) {
             CompatConfig.SetPreservedUserSubOptIns(_preservedSilOptIn, _preservedCardPileOptIn, _preservedCombatModSubsOptIn);
-            CompatConfig.ApplyBeta5UiValues(
+            CompatConfig.ApplyBeta7UiValues(
                 sourceTag,
                 EnableHarmonyModuleCache,
                 EnableGodotStringNameAsciiFastPath,
@@ -866,8 +866,6 @@ namespace Sts2PerfCompatFix {
                 EnableRichTextSineFastPath,
                 EnableSpirePokerOptimization,
                 EnableQuickRestartAdapter,
-                EnableAnimeWaifuSilentAdapter,
-                EnableNecrobinderPortraitsAdapter,
                 EnableRegentFontLookup,
                 EnableRegentFxDemandGate,
                 EnableSharedVisualPreload,
@@ -1067,26 +1065,6 @@ namespace Sts2PerfCompatFix {
                     "缓存按键期间的存档检测结果，减少重复轮询开销；未安装 QuickRestart 时自动跳过。（修改后需重启游戏生效）",
                     "快取按鍵期間的存檔檢測結果，減少重複輪詢開銷；未安裝 QuickRestart 時自動略過。（修改後需重啟遊戲生效）",
                     "Caches save checks while holding the restart key to reduce repeated polling. Skipped if QuickRestart is not installed. (Restart required)"));
-
-            AddOption(entries, pfx, "EnableAnimeWaifuSilentAdapter",
-                Loc(bucket,
-                    "AnimeWaifuSilent 立绘报错修复",
-                    "AnimeWaifuSilent 立繪報錯修復",
-                    "AnimeWaifuSilent Portrait Error Guard"),
-                Loc(bucket,
-                    "防护失效卡牌与缺失 UI 节点，减少空引用报错；未安装 AnimeWaifuSilent 时自动跳过。（修改后需重启游戏生效）",
-                    "防護失效卡牌與缺失 UI 節點，減少空參考報錯；未安裝 AnimeWaifuSilent 時自動略過。（修改後需重啟遊戲生效）",
-                    "Guards invalid cards and missing UI nodes to reduce null-reference errors. Skipped if AnimeWaifuSilent is not installed. (Restart required)"));
-
-            AddOption(entries, pfx, "EnableNecrobinderPortraitsAdapter",
-                Loc(bucket,
-                    "NecrobinderFemPortraits 立绘报错修复",
-                    "NecrobinderFemPortraits 立繪報錯修復",
-                    "NecrobinderFemPortraits Portrait Error Guard"),
-                Loc(bucket,
-                    "检查失效 UI 节点并清理旧映射，减少切图报错；未安装对应模组时自动跳过。（修改后需重启游戏生效）",
-                    "檢查失效 UI 節點並清理舊映射，減少切圖報錯；未安裝對應模組時自動略過。（修改後需重啟遊戲生效）",
-                    "Checks invalid UI nodes and removes stale mappings to reduce portrait-switch errors. Skipped if the mod is not installed. (Restart required)"));
 
             AddOption(entries, pfx, "EnableSharedVisualPreload",
                 Loc(bucket,

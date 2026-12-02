@@ -41,7 +41,7 @@ if ($ReleasePackage -and $SkipTests) {
     throw "ReleasePackage mode forbids -SkipTests."
 }
 
-Write-Host "=== Sts2PerfCompatFix 1.0.0-beta.6 Build & Verification ==="
+Write-Host "=== Sts2PerfCompatFix 1.0.0-beta.7 Build & Verification ==="
 Write-Host "Project Root : $root"
 Write-Host "Game Managed : $ManagedDir (read-only)"
 Write-Host "BaseLib Dir  : $BaseLibDir (read-only)"
@@ -413,7 +413,7 @@ if ($ReleasePackage) {
         if ($manifestParsed.id -ne "Sts2PerfCompatFix" -or
             $manifestParsed.name -ne "综合模组优化" -or
             $manifestParsed.author -ne "Marisa666" -or
-            $manifestParsed.version -ne "1.0.0-beta.6" -or
+            $manifestParsed.version -ne "1.0.0-beta.7" -or
             $manifestParsed.has_pck -ne $false -or
             $manifestParsed.has_dll -ne $true -or
             $manifestParsed.dependencies.Count -lt 1 -or
@@ -446,7 +446,7 @@ if ($ReleasePackage) {
         $pkgMeta = [ordered]@{
             builtAt = (Get-Date).ToString("o")
             packageDir = $pkgManifestLabel
-            version = "1.0.0-beta.6"
+            version = "1.0.0-beta.7"
             dllSha256 = $stageDllHash
             dllBytes = (Get-Item (Join-Path $finalPkgDir "Sts2PerfCompatFix.dll")).Length
             helperSha256 = $helperHash

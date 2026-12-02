@@ -107,17 +107,11 @@ namespace Sts2PerfCompatFix {
         public static int DepthCombatSetup;
 
         // Categorized skip/recovery counters
-        private static long _skipAwsInvalidCard;
-        private static long _skipAwsMissingNode;
-        private static long _skipPortraitDisposed;
-        private static long _purgedPortraitEntries;
         private static long _qrIdleSkipped;
 
         internal static long QrIdleSkipCountForTest {
             get { return Interlocked.Read(ref _qrIdleSkipped); }
         }
-        private static int _awsMissingFirstLogged;
-        private static int _portraitFirstLogged;
 
         public static string LogFilePath {
             get { return _writer != null ? _writer.FilePath : null; }
@@ -153,25 +147,9 @@ namespace Sts2PerfCompatFix {
         }
 
         public static void RecordSkip(string category, string firstDetail) {
-            if (category == "AwsInvalidCard") {
-                Interlocked.Increment(ref _skipAwsInvalidCard);
-            } else if (category == "AwsMissingNode") {
-                Interlocked.Increment(ref _skipAwsMissingNode);
-                if (!string.IsNullOrEmpty(firstDetail) && Interlocked.CompareExchange(ref _awsMissingFirstLogged, 1, 0) == 0) {
-                    EnqueueNote("NOTE category=AwsMissingNode firstDetail=" + firstDetail);
-                }
-            } else if (category == "PortraitDisposed") {
-                Interlocked.Increment(ref _skipPortraitDisposed);
-                if (!string.IsNullOrEmpty(firstDetail) && Interlocked.CompareExchange(ref _portraitFirstLogged, 1, 0) == 0) {
-                    EnqueueNote("NOTE category=PortraitDisposed firstDetail=" + firstDetail);
-                }
-            } else if (category == "QrIdleSkip") {
+            if (category == "QrIdleSkip") {
                 Interlocked.Increment(ref _qrIdleSkipped);
             }
-        }
-
-        public static void AddPurgedPortraitEntries(int count) {
-            if (count > 0) Interlocked.Add(ref _purgedPortraitEntries, count);
         }
 
         public static void InitSessionWriter() {
@@ -525,7 +503,7 @@ namespace Sts2PerfCompatFix {
 
             StringBuilder sb = new StringBuilder(480);
             sb.AppendFormat(
-                "[{0}] [SUMMARY:{1}] Frames={2}(boot={3},other={4},syncPreloadCall={5},over15s={6}/max{7:F0}ms) Other(H35={8},H60={9},H100={10},Max={11:F1}ms,P95{12},P99{13}) SyncPreloadCall(H35={14},Max={15:F1}ms,P95{16}) | OtherBins=[{17},{18},{19},{20},{21},{22},{23},{24},{25},{26}] | Heap={27}MB CumMainAlloc={28}MB CumGC=({29}/{30}/{31}) CumResLoad={32} CumFindCh={33} | QrCache(H={34},M={35},Inv={36},IdleSkip={37}) SpScan(Exec={38},Skip={39}) Skips(AwsCard={40},AwsNode={41},PortDisp={42},PortPurged={43}) | Diag(Work={44:F1}ms,Drain={45:F1}ms,State={46},Q={47},InFlight={48},FlushCommit={49},Drop={50},Fail={51})",
+                "[{0}] [SUMMARY:{1}] Frames={2}(boot={3},other={4},syncPreloadCall={5},over15s={6}/max{7:F0}ms) Other(H35={8},H60={9},H100={10},Max={11:F1}ms,P95{12},P99{13}) SyncPreloadCall(H35={14},Max={15:F1}ms,P95{16}) | OtherBins=[{17},{18},{19},{20},{21},{22},{23},{24},{25},{26}] | Heap={27}MB CumMainAlloc={28}MB CumGC=({29}/{30}/{31}) CumResLoad={32} CumFindCh={33} | QrCache(H={34},M={35},Inv={36},IdleSkip={37}) SpScan(Exec={38},Skip={39}) | Diag(Work={40:F1}ms,Drain={41:F1}ms,State={42},Q={43},InFlight={44},FlushCommit={45},Drop={46},Fail={47})",
                 DateTime.Now.ToString("HH:mm:ss.fff"),
                 tag,
                 _frameStats.TotalFrames,
@@ -556,10 +534,6 @@ namespace Sts2PerfCompatFix {
                 Interlocked.Read(ref _qrIdleSkipped),
                 SpirePokerAdapter.ExecutedScans,
                 SpirePokerAdapter.SkippedScans,
-                Interlocked.Read(ref _skipAwsInvalidCard),
-                Interlocked.Read(ref _skipAwsMissingNode),
-                Interlocked.Read(ref _skipPortraitDisposed),
-                Interlocked.Read(ref _purgedPortraitEntries),
                 _cumDiagWorkTicks * TicksToMs,
                 _cumDrainWorkTicks * TicksToMs,
                 _writer.State,
