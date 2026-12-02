@@ -410,6 +410,14 @@ namespace Sts2PerfCompatFix.Tests {
             return null;
         }
 
+        public static void ReportUnverifiedBuild(string checkName, string detail) {
+            string msg = "[WORKSHOP-UNVERIFIED] " + checkName + ": " + (detail ?? "Unverified build");
+            Console.WriteLine(msg);
+            if (IsStrictRequired) {
+                throw new InvalidOperationException("Strict Workshop verification failed: " + msg);
+            }
+        }
+
         public static void PrintCoverageSummary() {
             int loaded;
             int skipped;
@@ -431,6 +439,10 @@ namespace Sts2PerfCompatFix.Tests {
         private static int _failed;
         private static string _managedDir;
         private static string _baseLibDir;
+
+        internal static string ManagedDir {
+            get { return _managedDir; }
+        }
 
         internal static string ResolveWorkshopModDll(string checkName, string relItemPath) {
             return WorkshopTestLocator.ResolveWorkshopModDll(checkName, relItemPath, _baseLibDir);
@@ -477,7 +489,7 @@ namespace Sts2PerfCompatFix.Tests {
                 return 0;
             }
 
-            Console.WriteLine("=== Sts2PerfCompatFix 1.0.0-beta.5 Verification (.NET 9 Test Suite) ===");
+            Console.WriteLine("=== Sts2PerfCompatFix 1.0.0-beta.6 Verification (.NET 9 Test Suite) ===");
             RunTest("R01_QuickRestart_RealExecutionBoundaryAndRestartAsync", TestR01QuickRestartExecutionBoundary);
             RunTest("R01_QuickRestartCache_OwnerProfileAndEdgeCases", TestQuickRestartCacheStateMachine);
             RunTest("R02_SignatureChecksAndDegradedVsRollback", TestR02SignaturesAndDegraded);
@@ -528,7 +540,7 @@ namespace Sts2PerfCompatFix.Tests {
             RunTest("H1_RichTextSine_RealIlGuardsTranspilerAndFallbackSemantics", TestH1RichTextSineFastPath);
             RunTest("H2_SpirePokerSilhouetteMask_RealDllGuardsEquivalenceAndZeroAlloc", TestH2SpirePokerSilhouetteMaskFastPath);
             RunTest("SpirePoker_LiteralCache_TranspilerRollback_And_V3Warmup", TestSpirePokerLiteralCacheAndV3Warmup);
-            RunTest("SpirePoker_Runtime_v1185_RealHarmony", TestSpirePokerRuntime);
+            RunTest("SpirePoker_Runtime_v1185_v1186_RealHarmony", TestSpirePokerRuntime);
             RunTest("Regent_EmptyFont_And_HighlightScope_Coexistence", TestRegentEmptyFontAndHighlightScope);
             RunTest("Regent_v1_1_2_Compat_Safety_And_Scope_Regression", RegentV112RegressionTests.RunAll);
             RunTest("IdleCleanup_AsyncPump_IndependentEnable_And_ConfigToggle", TestIdleCleanupAsyncPumpAndConfigToggle);
@@ -1418,8 +1430,8 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestB104CompatConfigOverrides() {
-            Assert(CompatConfig.ModVersion == "1.0.0-beta.5" && CompatConfig.BatchTag == "beta",
-                "Expected 1.0.0-beta.5 (beta) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
+            Assert(CompatConfig.ModVersion == "1.0.0-beta.6" && CompatConfig.BatchTag == "beta",
+                "Expected 1.0.0-beta.6 (beta) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
 
             CompatConfig.ResetDefaults();
             Assert(CompatConfig.EnableSpirePokerFxWarmup && CompatConfig.EnableSpirePokerAdapter && CompatConfig.EnableQuickRestartAdapter,
@@ -3092,7 +3104,7 @@ namespace Sts2PerfCompatFix.Tests {
                 bool hasPck = root.GetProperty("has_pck").GetBoolean();
                 bool hasDll = root.GetProperty("has_dll").GetBoolean();
                 if (id != "Sts2PerfCompatFix" || name != "综合模组优化" || author != "Marisa666" ||
-                    version != "1.0.0-beta.5" || hasPck || !hasDll) {
+                    version != "1.0.0-beta.6" || hasPck || !hasDll) {
                     throw new InvalidOperationException("Manifest metadata validation failed.");
                 }
                 MegaCrit.Sts2.Core.Debug.SemanticVersion parsedVer;
@@ -3311,7 +3323,7 @@ namespace Sts2PerfCompatFix.Tests {
             string tmpDir = Path.Combine(Path.GetTempPath(), "sts2_pkg_gate_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmpDir);
             try {
-                string cleanJson = "{\n  \"id\": \"Sts2PerfCompatFix\",\n  \"name\": \"综合模组优化\",\n  \"author\": \"Marisa666\",\n  \"version\": \"1.0.0-beta.5\",\n  \"has_pck\": false,\n  \"has_dll\": true\n}\n";
+                string cleanJson = "{\n  \"id\": \"Sts2PerfCompatFix\",\n  \"name\": \"综合模组优化\",\n  \"author\": \"Marisa666\",\n  \"version\": \"1.0.0-beta.6\",\n  \"has_pck\": false,\n  \"has_dll\": true\n}\n";
                 System.Text.UTF8Encoding noBom = new System.Text.UTF8Encoding(false);
                 System.Text.UTF8Encoding withBom = new System.Text.UTF8Encoding(true);
 
@@ -9592,10 +9604,30 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestSpirePokerRuntime() {
+            Assert(SpirePokerRuntimeAdapter.IsSupportedModule(SpirePokerRuntimeAdapter.SupportedModule),
+                "SpirePoker v1.18.5 MVID must remain supported");
+            Assert(SpirePokerRuntimeAdapter.IsSupportedModule(SpirePokerRuntimeAdapter.SupportedModuleV1186),
+                "SpirePoker v1.18.6 MVID must be supported");
+            Assert(!SpirePokerRuntimeAdapter.IsSupportedModule(Guid.Empty),
+                "Empty MVID must not be supported");
+
+            CompatConfig.ResetDefaults();
+            Harmony dummyHarmony = new Harmony("sts2perf.sp.runtime.unverified");
+            PatchRegistry unverifiedRegistry = new PatchRegistry(dummyHarmony);
+            SpirePokerRuntimeAdapter.TryInstall(typeof(Program).Assembly, unverifiedRegistry);
+            string unverifiedSummary = unverifiedRegistry.BuildStatusSummary();
+            Assert(unverifiedSummary.Contains("ActiveHooks=0") &&
+                   unverifiedSummary.Contains("Events(Unsup=1,") &&
+                   unverifiedSummary.Contains("SpirePoker.Runtime[v1.18.5-v1.18.6]:Unsupported(Unverified SpirePoker build)"),
+                "Unverified SpirePoker MVID must fail closed with Unsupported: " + unverifiedSummary);
+
             string path = ResolveWorkshopModDll("SpirePokerRuntime", @"3820170031\SpirePoker.dll");
             if (string.IsNullOrEmpty(path)) return;
             Assembly live = Assembly.LoadFrom(path);
-            if (live.ManifestModule.ModuleVersionId != SpirePokerRuntimeAdapter.SupportedModule) return;
+            if (!SpirePokerRuntimeAdapter.IsSupportedModule(live.ManifestModule.ModuleVersionId)) {
+                WorkshopTestLocator.ReportUnverifiedBuild("SpirePokerRuntime", "Unverified SpirePoker MVID=" + live.ManifestModule.ModuleVersionId);
+                return;
+            }
 
             const BindingFlags staticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
             Type playFx = live.GetType("SpirePoker.Ui.PlayFx", true);
@@ -9648,7 +9680,8 @@ namespace Sts2PerfCompatFix.Tests {
                 timer.SetResult(true);
                 pending.GetAwaiter().GetResult();
                 Assert(!impacts.ContainsKey(card), "Normal timer still runs original cleanup");
-                Console.WriteLine("[INFO] Real SpirePoker v1.18.5 Harmony verification: timer, card frame callbacks and idle glow");
+                string verLabel = (live.ManifestModule.ModuleVersionId == SpirePokerRuntimeAdapter.SupportedModuleV1186) ? "v1.18.6" : "v1.18.5";
+                Console.WriteLine("[INFO] Real SpirePoker " + verLabel + " Harmony verification: timer, card frame callbacks and idle glow");
             } finally {
                 production.UnpatchAll(production.Id);
                 mocks.UnpatchAll(mocks.Id);

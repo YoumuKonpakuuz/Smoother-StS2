@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -35,9 +36,24 @@ namespace Sts2PerfCompatFix {
         public string MethodName;
         public string ReturnTypeFullName;
         public int ParameterCount;
+        public string[] ParameterTypeFullNames;
+        public Guid ModuleVersionId;
     }
 
     internal static class RunExternalPortraitGuard {
+        internal static readonly Guid VerifiedRitsuLibRuntimeMvid = new Guid("bc1b454a-8742-4d84-b396-43d0e241b14b");
+        internal static readonly Guid VerifiedClaudeFoolMvid = new Guid("eb07b9b6-4158-4380-af55-06076adffb0d");
+
+        private static readonly string[] RitsuLibPortraitPathParams = new string[] {
+            "MegaCrit.Sts2.Core.Models.CardModel",
+            "System.String&"
+        };
+
+        private static readonly string[] ClaudeFoolPortraitGetterParams = new string[] {
+            "MegaCrit.Sts2.Core.Models.CardModel",
+            "Godot.Texture2D&"
+        };
+
         internal sealed class VerifiedPackSpec {
             public readonly string AssemblyName;
             public readonly string ShortTag;
@@ -128,7 +144,25 @@ namespace Sts2PerfCompatFix {
             out bool hasCznCorePatch,
             out string failReason
         ) {
+            bool hasClaudeFoolPatch;
+            return EvaluatePatchDescriptors(
+                portraitPathPatches,
+                portraitGetterPatches,
+                out hasCznCorePatch,
+                out hasClaudeFoolPatch,
+                out failReason
+            );
+        }
+
+        public static bool EvaluatePatchDescriptors(
+            IReadOnlyList<PortraitPatchDescriptor> portraitPathPatches,
+            IReadOnlyList<PortraitPatchDescriptor> portraitGetterPatches,
+            out bool hasCznCorePatch,
+            out bool hasClaudeFoolPatch,
+            out string failReason
+        ) {
             hasCznCorePatch = false;
+            hasClaudeFoolPatch = false;
             failReason = null;
 
             if (portraitPathPatches != null) {
@@ -145,12 +179,16 @@ namespace Sts2PerfCompatFix {
                 for (int i = 0; i < portraitGetterPatches.Count; i++) {
                     PortraitPatchDescriptor d = portraitGetterPatches[i];
                     bool isCzn;
-                    if (!IsVerifiedPortraitGetterPatch(d, out isCzn)) {
+                    bool isClaudeFool;
+                    if (!IsVerifiedPortraitGetterPatch(d, out isCzn, out isClaudeFool)) {
                         failReason = "UnknownPortraitGetterPatch:" + FormatDescriptor(d);
                         return false;
                     }
                     if (isCzn) {
                         hasCznCorePatch = true;
+                    }
+                    if (isClaudeFool) {
+                        hasClaudeFoolPatch = true;
                     }
                 }
             }
@@ -159,7 +197,11 @@ namespace Sts2PerfCompatFix {
         }
 
         private static string FormatDescriptor(PortraitPatchDescriptor d) {
-            return d.Kind.ToString() + ":" + (d.AssemblyName ?? "?") + ":" + (d.DeclaringTypeFullName ?? "?") + "." + (d.MethodName ?? "?") + "/" + d.ParameterCount + "->" + (d.ReturnTypeFullName ?? "?");
+            string text = d.Kind.ToString() + ":" + (d.AssemblyName ?? "?") + ":" + (d.DeclaringTypeFullName ?? "?") + "." + (d.MethodName ?? "?") + "/" + d.ParameterCount + "->" + (d.ReturnTypeFullName ?? "?");
+            if (d.ModuleVersionId != Guid.Empty) {
+                text = text + " (mvid=" + d.ModuleVersionId.ToString() + ")";
+            }
+            return text;
         }
 
         private static bool MatchesExactPatch(
@@ -177,6 +219,33 @@ namespace Sts2PerfCompatFix {
                    d.ParameterCount == parameterCount;
         }
 
+        private static bool MatchesExactPatchWithParamsAndMvid(
+            PortraitPatchDescriptor d,
+            PortraitPatchKind kind,
+            string typeName,
+            string methodName,
+            string returnTypeFullName,
+            string[] expectedParamTypes,
+            Guid expectedMvid
+        ) {
+            if (expectedParamTypes == null) return false;
+            if (!MatchesExactPatch(d, kind, typeName, methodName, returnTypeFullName, expectedParamTypes.Length)) {
+                return false;
+            }
+            if (d.ModuleVersionId != expectedMvid) {
+                return false;
+            }
+            if (d.ParameterTypeFullNames == null || d.ParameterTypeFullNames.Length != expectedParamTypes.Length) {
+                return false;
+            }
+            for (int i = 0; i < expectedParamTypes.Length; i++) {
+                if (!string.Equals(d.ParameterTypeFullNames[i], expectedParamTypes[i], StringComparison.Ordinal)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static bool IsVerifiedPortraitPathPatch(PortraitPatchDescriptor d) {
             if (string.Equals(d.AssemblyName, "Sts2PerfCompatFix", StringComparison.OrdinalIgnoreCase)) {
                 return false;
@@ -191,11 +260,23 @@ namespace Sts2PerfCompatFix {
                 string.Equals(d.AssemblyName, "NecrobinderFemPortraits", StringComparison.OrdinalIgnoreCase)) {
                 return MatchesExactPatch(d, PortraitPatchKind.Postfix, "CardPortraitsCore.CardPortraitPathReplacementPatch", "Postfix", "System.Void", 2);
             }
+            if (string.Equals(d.AssemblyName, "STS2-RitsuLib.Runtime", StringComparison.OrdinalIgnoreCase)) {
+                return MatchesExactPatchWithParamsAndMvid(
+                    d,
+                    PortraitPatchKind.Prefix,
+                    "STS2RitsuLib.Scaffolding.Content.Patches.CardPortraitPathPatch",
+                    "Prefix",
+                    "System.Boolean",
+                    RitsuLibPortraitPathParams,
+                    VerifiedRitsuLibRuntimeMvid
+                );
+            }
             return false;
         }
 
-        private static bool IsVerifiedPortraitGetterPatch(PortraitPatchDescriptor d, out bool isCznCore) {
+        private static bool IsVerifiedPortraitGetterPatch(PortraitPatchDescriptor d, out bool isCznCore, out bool isClaudeFool) {
             isCznCore = false;
+            isClaudeFool = false;
             if (string.Equals(d.AssemblyName, "Sts2PerfCompatFix", StringComparison.OrdinalIgnoreCase)) {
                 return MatchesExactPatch(d, PortraitPatchKind.Prefix, "Sts2PerfCompatFix.SharedPreloadAndCombatHooks", "BeforePortraitGetter", "System.Void", 1) ||
                        MatchesExactPatch(d, PortraitPatchKind.Finalizer, "Sts2PerfCompatFix.SharedPreloadAndCombatHooks", "FinalizerPortraitGetter", "System.Exception", 2);
@@ -213,6 +294,21 @@ namespace Sts2PerfCompatFix {
             if (string.Equals(d.AssemblyName, "CznCore", StringComparison.OrdinalIgnoreCase)) {
                 if (MatchesExactPatch(d, PortraitPatchKind.Prefix, "CznCore.Presentation.BundledSkinCardArtService+ModelPortraitPatch", "Prefix", "System.Boolean", 2)) {
                     isCznCore = true;
+                    return true;
+                }
+                return false;
+            }
+            if (string.Equals(d.AssemblyName, "ClaudeFool", StringComparison.OrdinalIgnoreCase)) {
+                if (MatchesExactPatchWithParamsAndMvid(
+                    d,
+                    PortraitPatchKind.Postfix,
+                    "ClaudeFool.Tarot",
+                    "PortraitAfter",
+                    "System.Void",
+                    ClaudeFoolPortraitGetterParams,
+                    VerifiedClaudeFoolMvid
+                )) {
+                    isClaudeFool = true;
                     return true;
                 }
                 return false;
@@ -235,8 +331,8 @@ namespace Sts2PerfCompatFix {
             return true;
         }
 
-        public static bool AuditRuntimePortraitHooks(out Func<CardModel, bool> isClaimedByCznCore, out string failReason) {
-            isClaimedByCznCore = null;
+        public static bool AuditRuntimePortraitHooks(out Func<CardModel, bool> isClaimedByOther, out string failReason) {
+            isClaimedByOther = null;
             failReason = null;
 
             MethodInfo mPath = typeof(CardModel).GetMethod("get_PortraitPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
@@ -250,17 +346,74 @@ namespace Sts2PerfCompatFix {
             List<PortraitPatchDescriptor> portPatches = CollectDescriptors(mPort);
 
             bool hasCznCore;
-            if (!EvaluatePatchDescriptors(pathPatches, portPatches, out hasCznCore, out failReason)) {
+            bool hasClaudeFool;
+            if (!EvaluatePatchDescriptors(pathPatches, portPatches, out hasCznCore, out hasClaudeFool, out failReason)) {
                 return false;
             }
 
+            Func<CardModel, bool> cznChecker = null;
+            Func<CardModel, bool> claudeFoolChecker = null;
+
             if (hasCznCore) {
-                if (!TryBindCznCoreClaimChecker(out isClaimedByCznCore)) {
+                if (!TryBindCznCoreClaimChecker(out cznChecker)) {
                     failReason = "CznCoreClaimCheckerBindFailed";
                     return false;
                 }
             }
+
+            if (hasClaudeFool) {
+                Assembly claudeFoolAsm = FindClaudeFoolPatchAssembly(mPort);
+                if (!TryBindClaudeFoolClaimChecker(claudeFoolAsm, out claudeFoolChecker)) {
+                    failReason = "ClaudeFoolClaimCheckerBindFailed";
+                    return false;
+                }
+            }
+
+            if (cznChecker != null && claudeFoolChecker != null) {
+                isClaimedByOther = delegate(CardModel card) {
+                    return cznChecker(card) || claudeFoolChecker(card);
+                };
+            } else {
+                isClaimedByOther = cznChecker ?? claudeFoolChecker;
+            }
             return true;
+        }
+
+        private static Assembly FindClaudeFoolPatchAssembly(MethodInfo mPort) {
+            try {
+                Patches info = Harmony.GetPatchInfo(mPort);
+                if (info != null && info.Postfixes != null) {
+                    for (int i = 0; i < info.Postfixes.Count; i++) {
+                        Patch p = info.Postfixes[i];
+                        if (p == null || p.PatchMethod == null || p.PatchMethod.DeclaringType == null) continue;
+                        if (string.Equals(p.PatchMethod.DeclaringType.FullName, "ClaudeFool.Tarot", StringComparison.Ordinal) &&
+                            string.Equals(p.PatchMethod.Name, "PortraitAfter", StringComparison.Ordinal)) {
+                            Assembly asm = p.PatchMethod.DeclaringType.Assembly;
+                            Guid mvid = Guid.Empty;
+                            try { mvid = asm.ManifestModule.ModuleVersionId; } catch {}
+                            if (mvid == VerifiedClaudeFoolMvid) {
+                                return asm;
+                            }
+                        }
+                    }
+                }
+            } catch {}
+
+            Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < loaded.Length; i++) {
+                Assembly asm = loaded[i];
+                if (asm == null) continue;
+                string n = null;
+                Guid mvid = Guid.Empty;
+                try {
+                    n = asm.GetName().Name;
+                    mvid = asm.ManifestModule.ModuleVersionId;
+                } catch {}
+                if (string.Equals(n, "ClaudeFool", StringComparison.OrdinalIgnoreCase) && mvid == VerifiedClaudeFoolMvid) {
+                    return asm;
+                }
+            }
+            return null;
         }
 
         private static List<PortraitPatchDescriptor> CollectDescriptors(MethodInfo method) {
@@ -279,17 +432,29 @@ namespace Sts2PerfCompatFix {
             for (int i = 0; i < patches.Count; i++) {
                 Patch p = patches[i];
                 if (p == null || p.PatchMethod == null || p.PatchMethod.DeclaringType == null) continue;
+                Assembly ownerAsm = p.PatchMethod.DeclaringType.Assembly;
                 string asmName = null;
-                try { asmName = p.PatchMethod.DeclaringType.Assembly.GetName().Name; } catch {}
+                Guid mvid = Guid.Empty;
+                try { asmName = ownerAsm.GetName().Name; } catch {}
+                try { mvid = ownerAsm.ManifestModule.ModuleVersionId; } catch {}
                 string retName = p.PatchMethod.ReturnType != null ? p.PatchMethod.ReturnType.FullName : null;
                 ParameterInfo[] parms = p.PatchMethod.GetParameters();
+                string[] paramTypes = null;
+                if (parms != null) {
+                    paramTypes = new string[parms.Length];
+                    for (int k = 0; k < parms.Length; k++) {
+                        paramTypes[k] = parms[k].ParameterType != null ? parms[k].ParameterType.FullName : null;
+                    }
+                }
                 dest.Add(new PortraitPatchDescriptor {
                     Kind = kind,
                     AssemblyName = asmName,
                     DeclaringTypeFullName = p.PatchMethod.DeclaringType.FullName,
                     MethodName = p.PatchMethod.Name,
                     ReturnTypeFullName = retName,
-                    ParameterCount = parms != null ? parms.Length : 0
+                    ParameterCount = parms != null ? parms.Length : 0,
+                    ParameterTypeFullNames = paramTypes,
+                    ModuleVersionId = mvid
                 });
             }
         }
@@ -327,6 +492,60 @@ namespace Sts2PerfCompatFix {
                     string cardId = t.FullName ?? t.Name;
                     object owner = mResolve.Invoke(null, new object[] { snap, cardId });
                     return owner != null;
+                };
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
+        internal static bool TryBindClaudeFoolClaimChecker(Assembly claudeFoolAsm, out Func<CardModel, bool> checker) {
+            checker = null;
+            if (claudeFoolAsm == null) return false;
+            Type tarotType = null;
+            try { tarotType = claudeFoolAsm.GetType("ClaudeFool.Tarot", false); } catch {}
+            return TryBindClaudeFoolClaimCheckerFromType(tarotType, out checker);
+        }
+
+        internal static bool IsStringKeyedDictionaryType(Type type) {
+            if (type == null) return false;
+            if (type.IsInterface && type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IDictionary<,>)) {
+                Type[] args = type.GetGenericArguments();
+                return args.Length == 2 && args[0] == typeof(string);
+            }
+            Type[] ifaces = type.GetInterfaces();
+            for (int i = 0; i < ifaces.Length; i++) {
+                Type iface = ifaces[i];
+                if (iface.IsGenericType && iface.GetGenericTypeDefinition() == typeof(IDictionary<,>)) {
+                    Type[] args = iface.GetGenericArguments();
+                    if (args.Length == 2 && args[0] == typeof(string)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        internal static bool TryBindClaudeFoolClaimCheckerFromType(Type tarotType, out Func<CardModel, bool> checker) {
+            checker = null;
+            if (tarotType == null) return false;
+            try {
+                FieldInfo fById = tarotType.GetField("ById", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                if (fById == null || !typeof(IDictionary).IsAssignableFrom(fById.FieldType) || !IsStringKeyedDictionaryType(fById.FieldType)) {
+                    return false;
+                }
+
+                IDictionary initial = fById.GetValue(null) as IDictionary;
+                if (initial == null || !IsStringKeyedDictionaryType(initial.GetType())) {
+                    return false;
+                }
+
+                checker = delegate(CardModel card) {
+                    if (card == null) return false;
+                    IDictionary byId = fById.GetValue(null) as IDictionary;
+                    if (byId == null || !IsStringKeyedDictionaryType(byId.GetType())) return true;
+                    string entry = (card.Id != null) ? card.Id.Entry : null;
+                    return byId.Contains(entry ?? string.Empty);
                 };
                 return true;
             } catch {
@@ -458,9 +677,9 @@ namespace Sts2PerfCompatFix {
                 return;
             }
 
-            Func<CardModel, bool> isClaimedByCznCore;
+            Func<CardModel, bool> isClaimedByOther;
             string guardFailReason;
-            if (!RunExternalPortraitGuard.AuditRuntimePortraitHooks(out isClaimedByCznCore, out guardFailReason)) {
+            if (!RunExternalPortraitGuard.AuditRuntimePortraitHooks(out isClaimedByOther, out guardFailReason)) {
                 _statusTag = "Skipped(" + (guardFailReason ?? "UnknownPatch") + ")";
                 GD.PushWarning("[Sts2PerfCompatFix] RunExternalPortraitWarmup skipped on launch: " + _statusTag);
                 return;
@@ -483,7 +702,7 @@ namespace Sts2PerfCompatFix {
                     if (player.Deck != null && player.Deck.Cards != null) {
                         IReadOnlyList<CardModel> deckCards = player.Deck.Cards;
                         for (int i = 0; i < deckCards.Count; i++) {
-                            TryEnqueueIfVerifiedExternalPortrait(deckCards[i], prefixes, isClaimedByCznCore, coordinator, true);
+                            TryEnqueueIfVerifiedExternalPortrait(deckCards[i], prefixes, isClaimedByOther, coordinator, true);
                         }
                     }
                 } catch {}
@@ -498,7 +717,7 @@ namespace Sts2PerfCompatFix {
                         if (!isMultiplayer && card != null && card.MultiplayerConstraint == CardMultiplayerConstraint.MultiplayerOnly) {
                             continue;
                         }
-                        TryEnqueueIfVerifiedExternalPortrait(card, prefixes, isClaimedByCznCore, coordinator, false);
+                        TryEnqueueIfVerifiedExternalPortrait(card, prefixes, isClaimedByOther, coordinator, false);
                     }
                 } catch {}
             }
@@ -511,7 +730,7 @@ namespace Sts2PerfCompatFix {
                         if (!isMultiplayer && card != null && card.MultiplayerConstraint == CardMultiplayerConstraint.MultiplayerOnly) {
                             continue;
                         }
-                        TryEnqueueIfVerifiedExternalPortrait(card, prefixes, isClaimedByCznCore, coordinator, false);
+                        TryEnqueueIfVerifiedExternalPortrait(card, prefixes, isClaimedByOther, coordinator, false);
                     }
                 }
             } catch {}
@@ -520,7 +739,7 @@ namespace Sts2PerfCompatFix {
         private static void TryEnqueueIfVerifiedExternalPortrait(
             CardModel card,
             IReadOnlyList<string> verifiedPrefixes,
-            Func<CardModel, bool> isClaimedByCznCore,
+            Func<CardModel, bool> isClaimedByOther,
             SharedVisualPreloadCoordinator coordinator,
             bool highPriority
         ) {
@@ -530,7 +749,7 @@ namespace Sts2PerfCompatFix {
                 return;
             }
             try {
-                if (isClaimedByCznCore != null && isClaimedByCznCore(card)) {
+                if (isClaimedByOther != null && isClaimedByOther(card)) {
                     _skippedClaimedByOtherCount++;
                     return;
                 }

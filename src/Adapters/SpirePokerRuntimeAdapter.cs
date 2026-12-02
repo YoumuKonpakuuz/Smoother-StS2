@@ -12,8 +12,13 @@ using Label = System.Reflection.Emit.Label;
 
 namespace Sts2PerfCompatFix {
     internal static class SpirePokerRuntimeAdapter {
-        // These edits depend on private async and closure IL from the installed v1.18.5 build.
+        // These edits depend on private async and closure IL verified on v1.18.5-v1.18.6 builds.
         internal static readonly Guid SupportedModule = new Guid("8f0fa8ea-a6f6-44d2-9352-2553e1a72561");
+        internal static readonly Guid SupportedModuleV1186 = new Guid("bb82a3dc-ab08-43b3-8479-9d3ea3bfe85f");
+
+        internal static bool IsSupportedModule(Guid moduleVersionId) {
+            return moduleVersionId == SupportedModule || moduleVersionId == SupportedModuleV1186;
+        }
 
         private sealed class CardAttachment {
             public Action<CardModel> Handler;
@@ -36,8 +41,8 @@ namespace Sts2PerfCompatFix {
                 registry.CheckRestartRequiredForModReload("SpirePoker", assembly)) return;
 
             string key = PatchRegistry.BuildModuleKey("SpirePoker.Runtime", assembly);
-            if (assembly.ManifestModule.ModuleVersionId != SupportedModule) {
-                registry.Record(key, "SpirePoker.Runtime[v1.18.5]", HookInstallStatus.Unsupported, "Unverified SpirePoker build");
+            if (!IsSupportedModule(assembly.ManifestModule.ModuleVersionId)) {
+                registry.Record(key, "SpirePoker.Runtime[v1.18.5-v1.18.6]", HookInstallStatus.Unsupported, "Unverified SpirePoker build");
                 return;
             }
 

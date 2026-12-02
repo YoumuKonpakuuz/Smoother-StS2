@@ -1,12 +1,17 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Threading;
 using System.Threading.Tasks;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Models;
 
 namespace Sts2PerfCompatFix.Tests {
     internal static class Beta4LongHitchOptimizationTests {
@@ -248,6 +253,276 @@ namespace Sts2PerfCompatFix.Tests {
             Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathPatches, unknownPortPatches, out hasCzn, out failReason) &&
                    failReason != null && failReason.IndexOf("UnknownPortraitGetterPatch", StringComparison.Ordinal) >= 0,
                 "Unknown get_Portrait patch type must fail closed");
+
+            // 2b. Verified STS2-RitsuLib.Runtime PortraitPath prefix + ClaudeFool.Tarot PortraitAfter postfix (with full params + MVID) + negative cases + claim checker
+            bool hasClaudeFool;
+            string[] ritsuParams = new string[] { "MegaCrit.Sts2.Core.Models.CardModel", "System.String&" };
+            string[] claudeParams = new string[] { "MegaCrit.Sts2.Core.Models.CardModel", "Godot.Texture2D&" };
+            List<PortraitPatchDescriptor> okPathWithRitsuLib = new List<PortraitPatchDescriptor>(okPathPatches);
+            okPathWithRitsuLib.Add(new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Prefix,
+                AssemblyName = "STS2-RitsuLib.Runtime",
+                DeclaringTypeFullName = "STS2RitsuLib.Scaffolding.Content.Patches.CardPortraitPathPatch",
+                MethodName = "Prefix",
+                ReturnTypeFullName = "System.Boolean",
+                ParameterCount = 2,
+                ParameterTypeFullNames = ritsuParams,
+                ModuleVersionId = RunExternalPortraitGuard.VerifiedRitsuLibRuntimeMvid
+            });
+            List<PortraitPatchDescriptor> okPortWithClaudeFool = new List<PortraitPatchDescriptor>(okPortPatches);
+            okPortWithClaudeFool.Add(new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Postfix,
+                AssemblyName = "ClaudeFool",
+                DeclaringTypeFullName = "ClaudeFool.Tarot",
+                MethodName = "PortraitAfter",
+                ReturnTypeFullName = "System.Void",
+                ParameterCount = 2,
+                ParameterTypeFullNames = claudeParams,
+                ModuleVersionId = RunExternalPortraitGuard.VerifiedClaudeFoolMvid
+            });
+            Assert(RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathWithRitsuLib, okPortWithClaudeFool, out hasCzn, out hasClaudeFool, out failReason) &&
+                   hasCzn && hasClaudeFool && failReason == null,
+                "Verified STS2-RitsuLib.Runtime CardPortraitPathPatch.Prefix + ClaudeFool.Tarot.PortraitAfter (exact params + MVID) must pass audit");
+
+            // Drifted kind for RitsuLib
+            List<PortraitPatchDescriptor> driftedRitsuPathPatches = new List<PortraitPatchDescriptor>(okPathWithRitsuLib);
+            driftedRitsuPathPatches[driftedRitsuPathPatches.Count - 1] = new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Postfix,
+                AssemblyName = "STS2-RitsuLib.Runtime",
+                DeclaringTypeFullName = "STS2RitsuLib.Scaffolding.Content.Patches.CardPortraitPathPatch",
+                MethodName = "Prefix",
+                ReturnTypeFullName = "System.Boolean",
+                ParameterCount = 2,
+                ParameterTypeFullNames = ritsuParams,
+                ModuleVersionId = RunExternalPortraitGuard.VerifiedRitsuLibRuntimeMvid
+            };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(driftedRitsuPathPatches, okPortWithClaudeFool, out hasCzn, out hasClaudeFool, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitPathPatch", StringComparison.Ordinal) >= 0,
+                "Drifted STS2-RitsuLib.Runtime patch kind must fail closed");
+
+            // Same-signature unknown build (wrong MVID & empty MVID) for RitsuLib
+            List<PortraitPatchDescriptor> unknownMvidRitsuPatches = new List<PortraitPatchDescriptor>(okPathWithRitsuLib);
+            unknownMvidRitsuPatches[unknownMvidRitsuPatches.Count - 1] = new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Prefix,
+                AssemblyName = "STS2-RitsuLib.Runtime",
+                DeclaringTypeFullName = "STS2RitsuLib.Scaffolding.Content.Patches.CardPortraitPathPatch",
+                MethodName = "Prefix",
+                ReturnTypeFullName = "System.Boolean",
+                ParameterCount = 2,
+                ParameterTypeFullNames = ritsuParams,
+                ModuleVersionId = new Guid("11111111-1111-1111-1111-111111111111")
+            };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(unknownMvidRitsuPatches, okPortWithClaudeFool, out hasCzn, out hasClaudeFool, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitPathPatch", StringComparison.Ordinal) >= 0,
+                "Same-signature unknown STS2-RitsuLib.Runtime MVID must fail closed");
+
+            unknownMvidRitsuPatches[unknownMvidRitsuPatches.Count - 1] = new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Prefix,
+                AssemblyName = "STS2-RitsuLib.Runtime",
+                DeclaringTypeFullName = "STS2RitsuLib.Scaffolding.Content.Patches.CardPortraitPathPatch",
+                MethodName = "Prefix",
+                ReturnTypeFullName = "System.Boolean",
+                ParameterCount = 2,
+                ParameterTypeFullNames = ritsuParams,
+                ModuleVersionId = Guid.Empty
+            };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(unknownMvidRitsuPatches, okPortWithClaudeFool, out hasCzn, out hasClaudeFool, out failReason),
+                "Empty STS2-RitsuLib.Runtime MVID must fail closed");
+
+            // Wrong parameter types with same count=2 for RitsuLib (String instead of String&, and null params array)
+            List<PortraitPatchDescriptor> wrongParamRitsuPatches = new List<PortraitPatchDescriptor>(okPathWithRitsuLib);
+            wrongParamRitsuPatches[wrongParamRitsuPatches.Count - 1] = new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Prefix,
+                AssemblyName = "STS2-RitsuLib.Runtime",
+                DeclaringTypeFullName = "STS2RitsuLib.Scaffolding.Content.Patches.CardPortraitPathPatch",
+                MethodName = "Prefix",
+                ReturnTypeFullName = "System.Boolean",
+                ParameterCount = 2,
+                ParameterTypeFullNames = new string[] { "MegaCrit.Sts2.Core.Models.CardModel", "System.String" },
+                ModuleVersionId = RunExternalPortraitGuard.VerifiedRitsuLibRuntimeMvid
+            };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(wrongParamRitsuPatches, okPortWithClaudeFool, out hasCzn, out hasClaudeFool, out failReason),
+                "STS2-RitsuLib.Runtime patch with System.String instead of System.String& must fail closed");
+
+            wrongParamRitsuPatches[wrongParamRitsuPatches.Count - 1] = new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Prefix,
+                AssemblyName = "STS2-RitsuLib.Runtime",
+                DeclaringTypeFullName = "STS2RitsuLib.Scaffolding.Content.Patches.CardPortraitPathPatch",
+                MethodName = "Prefix",
+                ReturnTypeFullName = "System.Boolean",
+                ParameterCount = 2,
+                ParameterTypeFullNames = null,
+                ModuleVersionId = RunExternalPortraitGuard.VerifiedRitsuLibRuntimeMvid
+            };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(wrongParamRitsuPatches, okPortWithClaudeFool, out hasCzn, out hasClaudeFool, out failReason),
+                "STS2-RitsuLib.Runtime patch with null ParameterTypeFullNames must fail closed");
+
+            List<PortraitPatchDescriptor> ritsuOnGetterPatches = new List<PortraitPatchDescriptor>(okPortWithClaudeFool);
+            ritsuOnGetterPatches.Add(okPathWithRitsuLib[okPathWithRitsuLib.Count - 1]);
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathWithRitsuLib, ritsuOnGetterPatches, out hasCzn, out hasClaudeFool, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitGetterPatch", StringComparison.Ordinal) >= 0,
+                "STS2-RitsuLib.Runtime patch on get_Portrait must fail closed");
+
+            // Drifted kind, unknown MVID, and wrong param types for ClaudeFool
+            List<PortraitPatchDescriptor> driftedClaudePortPatches = new List<PortraitPatchDescriptor>(okPortWithClaudeFool);
+            driftedClaudePortPatches[driftedClaudePortPatches.Count - 1] = new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Prefix,
+                AssemblyName = "ClaudeFool",
+                DeclaringTypeFullName = "ClaudeFool.Tarot",
+                MethodName = "PortraitAfter",
+                ReturnTypeFullName = "System.Void",
+                ParameterCount = 2,
+                ParameterTypeFullNames = claudeParams,
+                ModuleVersionId = RunExternalPortraitGuard.VerifiedClaudeFoolMvid
+            };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathWithRitsuLib, driftedClaudePortPatches, out hasCzn, out hasClaudeFool, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitGetterPatch", StringComparison.Ordinal) >= 0,
+                "Drifted ClaudeFool patch kind must fail closed");
+
+            List<PortraitPatchDescriptor> unknownMvidClaudePatches = new List<PortraitPatchDescriptor>(okPortWithClaudeFool);
+            unknownMvidClaudePatches[unknownMvidClaudePatches.Count - 1] = new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Postfix,
+                AssemblyName = "ClaudeFool",
+                DeclaringTypeFullName = "ClaudeFool.Tarot",
+                MethodName = "PortraitAfter",
+                ReturnTypeFullName = "System.Void",
+                ParameterCount = 2,
+                ParameterTypeFullNames = claudeParams,
+                ModuleVersionId = new Guid("22222222-2222-2222-2222-222222222222")
+            };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathWithRitsuLib, unknownMvidClaudePatches, out hasCzn, out hasClaudeFool, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitGetterPatch", StringComparison.Ordinal) >= 0,
+                "Same-signature unknown ClaudeFool MVID must fail closed");
+
+            List<PortraitPatchDescriptor> wrongParamClaudePatches = new List<PortraitPatchDescriptor>(okPortWithClaudeFool);
+            wrongParamClaudePatches[wrongParamClaudePatches.Count - 1] = new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Postfix,
+                AssemblyName = "ClaudeFool",
+                DeclaringTypeFullName = "ClaudeFool.Tarot",
+                MethodName = "PortraitAfter",
+                ReturnTypeFullName = "System.Void",
+                ParameterCount = 2,
+                ParameterTypeFullNames = new string[] { "MegaCrit.Sts2.Core.Models.CardModel", "Godot.Texture2D" },
+                ModuleVersionId = RunExternalPortraitGuard.VerifiedClaudeFoolMvid
+            };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathWithRitsuLib, wrongParamClaudePatches, out hasCzn, out hasClaudeFool, out failReason),
+                "ClaudeFool patch with Godot.Texture2D instead of Godot.Texture2D& must fail closed");
+
+            wrongParamClaudePatches[wrongParamClaudePatches.Count - 1] = new PortraitPatchDescriptor {
+                Kind = PortraitPatchKind.Postfix,
+                AssemblyName = "ClaudeFool",
+                DeclaringTypeFullName = "ClaudeFool.Tarot",
+                MethodName = "PortraitAfter",
+                ReturnTypeFullName = "System.Void",
+                ParameterCount = 2,
+                ParameterTypeFullNames = new string[] { "System.Object", "Godot.Texture2D&" },
+                ModuleVersionId = RunExternalPortraitGuard.VerifiedClaudeFoolMvid
+            };
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathWithRitsuLib, wrongParamClaudePatches, out hasCzn, out hasClaudeFool, out failReason),
+                "ClaudeFool patch with System.Object instead of CardModel must fail closed");
+
+            List<PortraitPatchDescriptor> claudeOnPathPatches = new List<PortraitPatchDescriptor>(okPathWithRitsuLib);
+            claudeOnPathPatches.Add(okPortWithClaudeFool[okPortWithClaudeFool.Count - 1]);
+            Assert(!RunExternalPortraitGuard.EvaluatePatchDescriptors(claudeOnPathPatches, okPortWithClaudeFool, out hasCzn, out hasClaudeFool, out failReason) &&
+                   failReason != null && failReason.IndexOf("UnknownPortraitPathPatch", StringComparison.Ordinal) >= 0,
+                "ClaudeFool patch on get_PortraitPath must fail closed");
+
+            // Claim checker tests against pure-C# FakeClaudeFoolTarot (no Godot interop)
+            FakeClaudeFoolTarot.SetEntries("THE_FOOL", "THE_MAGICIAN");
+            Func<CardModel, bool> cfChecker;
+            Assert(RunExternalPortraitGuard.TryBindClaudeFoolClaimCheckerFromType(typeof(FakeClaudeFoolTarot), out cfChecker) && cfChecker != null,
+                "TryBindClaudeFoolClaimCheckerFromType must bind to valid string-keyed Tarot stub");
+            CardModel claimedCard = CreateOfflineCardWithEntry("the_fool");
+            CardModel unclaimedCard = CreateOfflineCardWithEntry("AFTERIMAGE");
+            Assert(cfChecker(claimedCard), "ClaudeFool ById entry must be claimed (case-insensitive)");
+            Assert(!cfChecker(unclaimedCard), "Non-ClaudeFool card must remain unclaimed");
+            Assert(!cfChecker(null), "Null card must not throw or claim");
+
+            FakeClaudeFoolTarot.SetNullForTest();
+            Assert(cfChecker(unclaimedCard), "Null ById at runtime must fail-closed per candidate");
+            Func<CardModel, bool> failedBind;
+            Assert(!RunExternalPortraitGuard.TryBindClaudeFoolClaimCheckerFromType(typeof(FakeClaudeFoolTarot), out failedBind) && failedBind == null,
+                "Null ById at bind time must fail closed");
+            Assert(!RunExternalPortraitGuard.TryBindClaudeFoolClaimCheckerFromType(typeof(FakeClaudeFoolTarotMissingById), out failedBind) && failedBind == null,
+                "Missing ById field must fail closed");
+            Assert(!RunExternalPortraitGuard.TryBindClaudeFoolClaimCheckerFromType(typeof(FakeClaudeFoolTarotWrongType), out failedBind) && failedBind == null,
+                "Non-IDictionary ById field must fail closed");
+            Assert(!RunExternalPortraitGuard.TryBindClaudeFoolClaimCheckerFromType(typeof(FakeClaudeFoolTarotIntKey), out failedBind) && failedBind == null,
+                "Integer-keyed Dictionary<int, string> ById must fail closed (string key contract)");
+            Assert(!RunExternalPortraitGuard.TryBindClaudeFoolClaimCheckerFromType(typeof(FakeClaudeFoolTarotNonGeneric), out failedBind) && failedBind == null,
+                "Non-generic Hashtable ById must fail closed (string key contract)");
+            Assert(!RunExternalPortraitGuard.IsStringKeyedDictionaryType(typeof(Dictionary<int, string>)),
+                "IsStringKeyedDictionaryType must reject Dictionary<int, string>");
+            Assert(!RunExternalPortraitGuard.IsStringKeyedDictionaryType(typeof(Hashtable)),
+                "IsStringKeyedDictionaryType must reject non-generic Hashtable");
+            Assert(RunExternalPortraitGuard.IsStringKeyedDictionaryType(typeof(Dictionary<string, object>)),
+                "IsStringKeyedDictionaryType must accept Dictionary<string, object>");
+            FakeClaudeFoolTarot.SetEntries("THE_FOOL");
+
+            // Metadata-only check on Workshop ClaudeFool.dll via WorkshopTestLocator (do NOT invoke static ctor offline)
+            string cfDllPath = Program.ResolveWorkshopModDll("Beta6_ClaudeFool", @"3841341540\ClaudeFool\ClaudeFool.dll");
+            if (!string.IsNullOrEmpty(cfDllPath)) {
+                Assembly cfAsm = Assembly.LoadFrom(cfDllPath);
+                Guid cfMvid = cfAsm.ManifestModule.ModuleVersionId;
+                if (cfMvid != RunExternalPortraitGuard.VerifiedClaudeFoolMvid) {
+                    WorkshopTestLocator.ReportUnverifiedBuild("Beta6_ClaudeFool", "Unverified ClaudeFool MVID=" + cfMvid);
+                } else {
+                    Type cfTarot = cfAsm.GetType("ClaudeFool.Tarot", true);
+                    MethodInfo cfPortraitAfter = cfTarot.GetMethod("PortraitAfter", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                    Assert(cfPortraitAfter != null && cfPortraitAfter.ReturnType != null &&
+                           string.Equals(cfPortraitAfter.ReturnType.FullName, "System.Void", StringComparison.Ordinal),
+                        "Live ClaudeFool.Tarot.PortraitAfter return type mismatch");
+                    ParameterInfo[] cfParms = cfPortraitAfter.GetParameters();
+                    Assert(cfParms.Length == 2 &&
+                           string.Equals(cfParms[0].ParameterType.FullName, "MegaCrit.Sts2.Core.Models.CardModel", StringComparison.Ordinal) &&
+                           string.Equals(cfParms[1].ParameterType.FullName, "Godot.Texture2D&", StringComparison.Ordinal),
+                        "Live ClaudeFool.Tarot.PortraitAfter exact parameter types mismatch");
+                    FieldInfo cfById = cfTarot.GetField("ById", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                    Assert(cfById != null && typeof(IDictionary).IsAssignableFrom(cfById.FieldType) &&
+                           RunExternalPortraitGuard.IsStringKeyedDictionaryType(cfById.FieldType),
+                        "Live ClaudeFool.Tarot.ById field missing or violates string-keyed IDictionary contract");
+                }
+            }
+
+            // Metadata-only check on Workshop STS2-RitsuLib.Runtime.dll via WorkshopTestLocator in isolated collectible ALC
+            string rlDllPath = Program.ResolveWorkshopModDll("Beta6_RitsuLibRuntime", @"3747602295\compat\0.114.0\STS2-RitsuLib.Runtime.dll");
+            if (!string.IsNullOrEmpty(rlDllPath)) {
+                TestLoadContext rlAlc = new TestLoadContext("Beta6_RitsuLib_Audit");
+                string rlCompatDir = Path.GetDirectoryName(rlDllPath);
+                string rlCompatRoot = !string.IsNullOrEmpty(rlCompatDir) ? Path.GetDirectoryName(rlCompatDir) : null;
+                string rlRoot = !string.IsNullOrEmpty(rlCompatRoot) ? Path.GetDirectoryName(rlCompatRoot) : null;
+                string rlSharedDir = !string.IsNullOrEmpty(rlRoot) ? Path.Combine(rlRoot, "shared") : null;
+                rlAlc.Resolving += delegate(AssemblyLoadContext ctx, AssemblyName asmName) {
+                    string[] probeDirs = new string[] { rlCompatDir, rlSharedDir, rlRoot, Program.ManagedDir };
+                    for (int dIdx = 0; dIdx < probeDirs.Length; dIdx++) {
+                        string dir = probeDirs[dIdx];
+                        if (string.IsNullOrEmpty(dir)) continue;
+                        string cand = Path.Combine(dir, asmName.Name + ".dll");
+                        if (File.Exists(cand)) return ctx.LoadFromAssemblyPath(cand);
+                    }
+                    return null;
+                };
+                try {
+                    Assembly rlAsm = rlAlc.LoadFromAssemblyPath(rlDllPath);
+                    Guid rlMvid = rlAsm.ManifestModule.ModuleVersionId;
+                    if (rlMvid != RunExternalPortraitGuard.VerifiedRitsuLibRuntimeMvid) {
+                        WorkshopTestLocator.ReportUnverifiedBuild("Beta6_RitsuLibRuntime", "Unverified STS2-RitsuLib.Runtime MVID=" + rlMvid);
+                    } else {
+                        Type rlPatchType = rlAsm.GetType("STS2RitsuLib.Scaffolding.Content.Patches.CardPortraitPathPatch", true);
+                        MethodInfo rlPrefix = rlPatchType.GetMethod("Prefix", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                        Assert(rlPrefix != null && rlPrefix.ReturnType != null &&
+                               string.Equals(rlPrefix.ReturnType.FullName, "System.Boolean", StringComparison.Ordinal),
+                            "Live STS2-RitsuLib CardPortraitPathPatch.Prefix return type mismatch");
+                        ParameterInfo[] rlParms = rlPrefix.GetParameters();
+                        Assert(rlParms.Length == 2 &&
+                               string.Equals(rlParms[0].ParameterType.FullName, "MegaCrit.Sts2.Core.Models.CardModel", StringComparison.Ordinal) &&
+                               string.Equals(rlParms[1].ParameterType.FullName, "System.String&", StringComparison.Ordinal),
+                            "Live STS2-RitsuLib CardPortraitPathPatch.Prefix exact parameter types mismatch");
+                    }
+                } finally {
+                    rlAlc.Unload();
+                }
+            }
 
             // 3. Dual-scope coordinator: deck priority, cross-scope dedup, shared maxInFlight, separate retention & invalidation
             FakeDualScopeHost host = new FakeDualScopeHost();
@@ -568,6 +843,48 @@ namespace Sts2PerfCompatFix.Tests {
                 if (IlGuardHelper.IsCallTo(rewrittenAct[i], OpCodes.Call, mBridge)) newBridgeCalls++;
             }
             Assert(oldGcCalls == 0 && newBridgeCalls == 1, "Rewritten MoveNext replaces exact GC.Collect() with bridge call");
+        }
+
+        private sealed class FakeClaudeFoolTarot {
+            private static Dictionary<string, object> ById = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+
+            public static void SetEntries(params string[] entries) {
+                ById = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                if (entries != null) {
+                    for (int i = 0; i < entries.Length; i++) {
+                        ById[entries[i]] = new object();
+                    }
+                }
+            }
+
+            public static void SetNullForTest() {
+                ById = null;
+            }
+        }
+
+        private sealed class FakeClaudeFoolTarotMissingById {
+            public static readonly int Other = 1;
+        }
+
+        private sealed class FakeClaudeFoolTarotWrongType {
+            public static readonly string ById = "not_a_dictionary";
+        }
+
+        private sealed class FakeClaudeFoolTarotIntKey {
+            public static readonly Dictionary<int, string> ById = new Dictionary<int, string>();
+        }
+
+        private sealed class FakeClaudeFoolTarotNonGeneric {
+            public static readonly Hashtable ById = new Hashtable();
+        }
+
+        private static CardModel CreateOfflineCardWithEntry(string entry) {
+            Type cardType = typeof(CardModel).Assembly.GetType("MegaCrit.Sts2.Core.Models.Cards.StrikeRegent", true);
+            CardModel card = (CardModel)RuntimeHelpers.GetUninitializedObject(cardType);
+            FieldInfo idField = typeof(AbstractModel).GetField("<Id>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(idField != null, "AbstractModel.<Id>k__BackingField must exist");
+            idField.SetValue(card, new ModelId("CARD", entry));
+            return card;
         }
 
         private static async Task SimulateAsyncLaunchFlow(Action<long, long> recordIds) {

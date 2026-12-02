@@ -5,16 +5,16 @@
 《杀戮尖塔 2》性能优化、分配降噪、崩溃辅助诊断与多模组兼容修复工具集 —— 基于严格 IL 结构校验的 Harmony 适配层与可选内存期原生加速模块。
 
 - **Steam Workshop / 创意工坊**：[Workshop Item #3840328728](https://steamcommunity.com/sharedfiles/filedetails/?id=3840328728)
-- **Current Release / 当前版本**：`1.0.0-beta.5`（已验证游戏版本 `v0.114.0` / Verified on `v0.114.0`；`min_game_version: 0.113.1`）
+- **Current Release / 当前版本**：`1.0.0-beta.6`（已验证游戏版本 `v0.114.0` / Verified on `v0.114.0`；`min_game_version: 0.113.1`）
 - **Required Dependency / 前置依赖**：`BaseLib >= 3.4.8`（`affects_gameplay: false`）
 
 ---
 
 ## 核心特性 / Features
 
-所有适配器在安装前均会严格校验目标方法 IL 指令结构与外部 Harmony 补丁冲突；缺少对应模组或检测到不兼容修改时会自动跳过并保留原版逻辑。设置页已精简为 **15 项开关**（通用 `5` + 特定模组与战斗 `6` + 实验区 `4`；修改后重启游戏生效）。
+各适配器按需校验目标签名、IL 形态或外部补丁冲突；缺少对应模组或检测到不兼容修改时会自动跳过并保留原版逻辑。设置页已精简为 **15 项开关**（通用 `5` + 特定模组与战斗 `6` + 实验区 `4`；修改后重启游戏生效）。
 
-Every adapter verifies target IL morphology and external Harmony patch conflicts before patching; if an adapted mod is missing or an incompatible upstream change is detected, it safely skips and preserves vanilla behavior. The BaseLib settings page is consolidated into **15 toggles** (`5` General + `6` Mod/Combat-Specific + `4` Experimental; restart required after changing).
+Each adapter verifies target signatures, IL morphology, or external Harmony patch conflicts as needed; if an adapted mod is missing or an incompatible upstream change is detected, it safely skips and preserves vanilla behavior. The BaseLib settings page is consolidated into **15 toggles** (`5` General + `6` Mod/Combat-Specific + `4` Experimental; restart required after changing).
 
 1. **通用核心与战斗分配优化（默认开启） / General Core & Combat Allocation Optimizations (Default ON)**
    - **中文**：
@@ -84,7 +84,7 @@ $env:STS2_BASELIB_DIR = "C:\Program Files (x86)\Steam\steamapps\workshop\content
 powershell -NoProfile -ExecutionPolicy Bypass -File ".\build.ps1"
 ```
 
-可选第三方工坊依赖（`SpirePoker`、`RegentCardsAnimeRework`、`RegentFX`、`GensokyoSpire`、`MomoLib`）测试模式 / Optional Third-Party Workshop Test Modes:
+可选第三方工坊依赖（`SpirePoker`、`RegentCardsAnimeRework`、`RegentFX`、`GensokyoSpire`、`MomoLib`、`ClaudeFool`、`STS2-RitsuLib`）测试模式 / Optional Third-Party Workshop Test Modes:
 
 - **环境 A — 带全部第三方工坊依赖的严格验收 / Env A — Full Strict Workshop Coverage**:
   ```powershell
@@ -112,7 +112,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\build.ps1" `
 
 ---
 
-## 复现性说明 / Reproducibility Notes (`v1.0.0-beta.5`)
+## 复现性说明 / Reproducibility Notes (`v1.0.0-beta.6`)
 
 在固定 `.NET SDK 9.0.321`、MinGW-w64 `g++` 与同版本 `sts2.dll` / `BaseLib.dll` 下，从公开仓干净克隆执行 `-ReleasePackage -BuildSpinePoc` 的五件套实测复现结果如下：
 
@@ -120,13 +120,13 @@ Under fixed `.NET SDK 9.0.321`, MinGW-w64 `g++`, and identical `sts2.dll` / `Bas
 
 | 发布文件 / File | 发行基准 SHA-256 / Shipped Release SHA-256 | 干净克隆复编对比 / Clean-Clone Rebuild |
 |---|---|---|
-| `Sts2PerfCompatFix.dll` (`626,688` B) | `4274B23E5B79FD4ABB3BD38784D3468BE65FE8D7DA805AD63389043038093CFB` | 同为 `626,688` B，同仓库内独立双编确定性完全一致；跨仓库（私有发布仓与公开单提交导出仓）对比仅在 `.NET SDK` 写入的 `SourceRevisionId`（同时体现在托管 `AssemblyInformationalVersion` 与 Windows 版本资源内）、由此派生的确定性 PE/COFF 时间戳及 MVID 上存在差异；**排除上述元数据字段后，两个 DLL 其余字节（全部 IL 与运行期载荷）完全一致**。 / Same size (`626,688` B) and deterministic (`#1 == #2`) within the same repo; cross-repo comparison differs **only** in the Git `SourceRevisionId` embedded in both `AssemblyInformationalVersion` and the Win32 version resource, the derived deterministic PE/COFF timestamp, and MVID. **Excluding these metadata fields, all remaining bytes are identical.** |
+| `Sts2PerfCompatFix.dll` (`630,272` B) | `355A43B2F2969BE9F85B3B7128929B69BCCB16FA78FAAC995BA8E26F08783177` | 同为 `630,272` B，同仓库内独立双编确定性完全一致；跨仓库（私有发布仓与公开单提交导出仓）对比仅在 `.NET SDK` 写入的 `SourceRevisionId`（同时体现在托管 `AssemblyInformationalVersion` 与 Windows 版本资源内）、由此派生的确定性 PE/COFF 时间戳及 MVID 上存在差异；**排除上述元数据字段后，两个 DLL 其余字节（全部 IL 与运行期载荷）完全一致**。 / Same size (`630,272` B) and deterministic (`#1 == #2`) within the same repo; cross-repo comparison differs **only** in the Git `SourceRevisionId` embedded in both `AssemblyInformationalVersion` and the Win32 version resource, the derived deterministic PE/COFF timestamp, and MVID. **Excluding these metadata fields, all remaining bytes are identical.** |
 | `Sts2CrashCapture.exe` (`1,013,760` B) | `F1E218AA3E7EEC82DCE59F9041927F798B49691DC28D8D972E007CD2CE30B80D` | 逐字节一致 / Bit-for-bit identical |
-| `Sts2PerfCompatFix.json` (`521` B) | `C0B4BF7D2D84538DD39428CE291E091653808F5BB533270DAC98145DEC26122A` | 逐字节一致 / Bit-for-bit identical |
+| `Sts2PerfCompatFix.json` (`521` B) | `BE9ACADFEB947E39738468ECEE761456B5D7D20D1EED4D3EFDEFC3A165CB2116` | 逐字节一致 / Bit-for-bit identical |
 | `Sts2SpinePtrcallPoc.dll` (`43,520` B) | `AA73C66217A34351DBAE3FDBD97093633C936F7C540D1AA9B8E2AA05F874ACC8` | 逐字节一致 / Bit-for-bit identical |
 | `Sts2SpinePtrcallPoc.gdextension` (`197` B) | `303C7D3909E1885D5AD620FD872BD3EA4AAFB74CB14D5D0F2E51D36A3C44635F` | 逐字节一致（`.gitattributes` 锁定 LF） / Bit-for-bit identical (LF locked via `.gitattributes`) |
 
-> GitHub Release 附件直接打包自上述已通过门禁与实机验收的 `v1.0.0-beta.5` 发行五件套；可使用标准校验命令 `sha256sum -c SHA256SUMS.txt` 逐项核对。 / The GitHub Release archive packages the exact verified `v1.0.0-beta.5` 5-file release directly and can be verified with `sha256sum -c SHA256SUMS.txt`.
+> GitHub Release 附件直接打包自上述已通过门禁与实机验收的 `v1.0.0-beta.6` 发行五件套；可使用标准校验命令 `sha256sum -c SHA256SUMS.txt` 逐项核对。 / The GitHub Release archive packages the exact verified `v1.0.0-beta.6` 5-file release directly and can be verified with `sha256sum -c SHA256SUMS.txt`.
 
 ---
 
