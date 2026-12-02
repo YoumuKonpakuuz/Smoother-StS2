@@ -5,7 +5,7 @@ using System.Text;
 
 namespace Sts2PerfCompatFix {
     internal static class CompatConfig {
-        public const string ModVersion = "1.0.0-beta.5";
+        public const string ModVersion = "1.0.0-beta.6";
         public const string BatchTag = "beta";
         public const bool HotReloadSupported = false;
 

@@ -14,7 +14,7 @@ body:
     attributes:
       label: Game & Mod Versions / 游戏与模组版本
       description: Slay the Spire 2 version, BaseLib version, and Smoother StS2 (Sts2PerfCompatFix) version or SHA-256
-      placeholder: "e.g. STS2 v0.114.0 | BaseLib 3.4.8 | Sts2PerfCompatFix 1.0.0-beta.5"
+      placeholder: "e.g. STS2 v0.114.0 | BaseLib 3.4.8 | Sts2PerfCompatFix 1.0.0-beta.6"
     validations:
       required: true
   - type: textarea
