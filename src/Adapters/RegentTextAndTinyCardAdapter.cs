@@ -20,32 +20,13 @@ namespace Sts2PerfCompatFix {
         public string FailureReason;
     }
 
-    internal struct RegentTinyCardScopeStats {
-        public bool SpoofInstalled;
-        public string SpoofStatusTag;
-        public string SpoofFailureReason;
-        public bool BannerInstalled;
-        public string BannerStatusTag;
-        public string BannerFailureReason;
-        public int AncientCardCount;
-        public long SpoofMissSkips;
-        public long BannerMissSkips;
-        public long BannerPassthroughCalls;
-    }
-
     /// <summary>
-    /// Scopes RegentCardsAnimeRework text overlay allocation and audits Ancient spoof / TinyCard branches:
+    /// Skip Regent text processing when the card has no overlay state or formatting.
     /// 1) RegentTextScope: zero-alloc early exit on CardTextPresentation.Apply (no-op inputs + no prior state)
     ///    and CardTextPresentation.ClearAll (no prior state).
-    /// 2) RegentUiSpoofScope: CardUiModeSpoofPatch.Postfix (66B IL) is pre-inlined into DMD&lt;CardModel::get_Rarity&gt;
-    ///    before attach -> conservatively skipped (Skipped(PreInlined)) without touching 3rd-party patch chains.
-    /// 3) RegentTinyCardScope: TinyCardBannerColorPatch.Postfix receives only CardRarity (no CardModel param);
-    ///    per design rule, preserve original logic without adding ambient/global context passing (Skipped(NoModelParam)).
     /// </summary>
     internal static class RegentTextAndTinyCardAdapter {
         private const string TextAdapterName = "RegentTextScope";
-        private const string UiSpoofAdapterName = "RegentUiSpoofScope";
-        private const string TinyCardAdapterName = "RegentTinyCardScope";
 
         private static readonly object LifecycleSync = new object();
 
@@ -62,20 +43,6 @@ namespace Sts2PerfCompatFix {
         private static Func<object, object, bool> _fnHasTextState;
         private static Func<object, bool> _fnDocHasFormatting;
 
-        // UiSpoof + TinyCard audit state (conservatively skipped without mounting hooks)
-        private static bool _spoofTerminal;
-        private static string _spoofStatusTag = "NotInstalled";
-        private static string _spoofFailureReason;
-
-        private static bool _tinyTerminal;
-        private static string _tinyStatusTag = "NotInstalled";
-        private static string _tinyFailureReason;
-        private static int _ancientCardCount;
-
-        private static readonly Func<Assembly, PatchRegistry, bool> DeferredInstallDelegate = TryInstall;
-
-        private static WeakReference _deferredAssembly;
-        internal static object LifecycleSyncForTest { get { return LifecycleSync; } }
 
         public static RegentTextScopeStats GetTextStatsSnapshot() {
             lock (LifecycleSync) {
@@ -90,23 +57,6 @@ namespace Sts2PerfCompatFix {
             }
         }
 
-        public static RegentTinyCardScopeStats GetTinyCardStatsSnapshot() {
-            lock (LifecycleSync) {
-                return new RegentTinyCardScopeStats {
-                    SpoofInstalled = false,
-                    SpoofStatusTag = _spoofStatusTag,
-                    SpoofFailureReason = _spoofFailureReason,
-                    BannerInstalled = false,
-                    BannerStatusTag = _tinyStatusTag,
-                    BannerFailureReason = _tinyFailureReason,
-                    AncientCardCount = _ancientCardCount,
-                    SpoofMissSkips = 0L,
-                    BannerMissSkips = 0L,
-                    BannerPassthroughCalls = 0L
-                };
-            }
-        }
-
         internal static void ResetForTests() {
             lock (LifecycleSync) {
                 _textTerminal = false;
@@ -116,17 +66,6 @@ namespace Sts2PerfCompatFix {
                 _textStatesObj = null;
                 _fnHasTextState = null;
                 _fnDocHasFormatting = null;
-
-                _spoofTerminal = false;
-                _spoofStatusTag = "NotInstalled";
-                _spoofFailureReason = null;
-
-                _tinyTerminal = false;
-                _tinyStatusTag = "NotInstalled";
-                _tinyFailureReason = null;
-                _ancientCardCount = 0;
-
-                Volatile.Write(ref _deferredAssembly, null);
             }
             Interlocked.Exchange(ref _textApplySkips, 0L);
             Interlocked.Exchange(ref _textClearSkips, 0L);
@@ -141,38 +80,21 @@ namespace Sts2PerfCompatFix {
                 regentAssembly,
                 registry,
                 "regentCardsAnimeRework",
-                typeof(NCard),
-                typeof(NTinyCard),
-                typeof(CardModel),
-                typeof(CardPoolModel),
-                typeof(CardRarity),
-                null
+                typeof(NCard)
             );
-        }
-
-        public static bool TryCompleteDeferredInstall(PatchRegistry registry) {
-            if (!CompatConfig.EnableRegentFontLookup) return false;
-            return RegentCommon.TryCompleteDeferredAssemblyInstall(LifecycleSync, ref _deferredAssembly, registry, DeferredInstallDelegate);
         }
 
         internal static bool TryInstallInternal(
             Assembly regentAssembly,
             PatchRegistry registry,
             string nsPrefix,
-            Type cardType,
-            Type tinyCardType,
-            Type cardModelType,
-            Type cardPoolModelType,
-            Type cardRarityType,
-            Func<MethodBase, List<CodeInstruction>> instructionReader
+            Type cardType
         ) {
             if (regentAssembly == null || registry == null || string.IsNullOrEmpty(nsPrefix) ||
-                cardType == null || tinyCardType == null || cardModelType == null ||
-                cardPoolModelType == null || cardRarityType == null) {
+                cardType == null) {
                 return false;
             }
 
-            bool needRetry = false;
             bool installedAny = false;
 
             if (CompatConfig.EnableRegentTextScope) {
@@ -183,18 +105,6 @@ namespace Sts2PerfCompatFix {
                 MarkTextTerminal(false, "Disabled", null);
             }
 
-            if (CompatConfig.EnableRegentTinyCardScope) {
-                bool pendingInit;
-                AuditSpoofAndTinyCardFallback(regentAssembly, registry, nsPrefix, tinyCardType, cardModelType, cardRarityType, out pendingInit);
-                if (pendingInit) needRetry = true;
-            } else {
-                MarkSpoofTerminal("Disabled", null);
-                MarkTinyTerminal("Disabled", null);
-            }
-
-            lock (LifecycleSync) {
-                Volatile.Write(ref _deferredAssembly, needRetry ? new WeakReference(regentAssembly) : null);
-            }
             return installedAny;
         }
 
@@ -404,92 +314,6 @@ namespace Sts2PerfCompatFix {
             }
         }
 
-        // =========================================================================
-        // Sub-adapters F1 & F2: Conservative Rollback Audit (Zero Hooks Mounted)
-        // =========================================================================
-
-        private static void AuditSpoofAndTinyCardFallback(
-            Assembly regentAssembly,
-            PatchRegistry registry,
-            string nsPrefix,
-            Type tinyCardType,
-            Type cardModelType,
-            Type cardRarityType,
-            out bool pendingInit
-        ) {
-            pendingInit = false;
-
-            Type frameReg = regentAssembly.GetType(nsPrefix + ".FrameReplacementRegistry", false);
-            Type entryType = frameReg != null ? frameReg.GetNestedType("FrameReplacementEntry", BindingFlags.Public | BindingFlags.NonPublic) : null;
-            FieldInfo fLoaded = frameReg != null ? frameReg.GetField("_loaded", BindingFlags.NonPublic | BindingFlags.Static) : null;
-            FieldInfo fEntries = frameReg != null ? frameReg.GetField("Entries", BindingFlags.NonPublic | BindingFlags.Static) : null;
-            PropertyInfo pUiMode = entryType != null ? entryType.GetProperty("UiMode", BindingFlags.Public | BindingFlags.Instance) : null;
-
-            if (frameReg != null && fLoaded != null && fLoaded.FieldType == typeof(bool) && !(bool)fLoaded.GetValue(null)) {
-                pendingInit = true;
-                lock (LifecycleSync) {
-                    if (!_spoofTerminal) {
-                        _spoofStatusTag = "WaitingForInit";
-                        _spoofFailureReason = "FrameReplacementRegistry._loaded is false";
-                    }
-                    if (!_tinyTerminal) {
-                        _tinyStatusTag = "WaitingForInit";
-                        _tinyFailureReason = "FrameReplacementRegistry._loaded is false";
-                    }
-                }
-                return;
-            }
-
-            if (fEntries != null && pUiMode != null) {
-                IDictionary entries = fEntries.GetValue(null) as IDictionary;
-                if (entries != null) {
-                    int ancientCount = 0;
-                    IDictionaryEnumerator en = entries.GetEnumerator();
-                    while (en.MoveNext()) {
-                        string key = en.Key as string;
-                        object val = en.Value;
-                        if (string.IsNullOrWhiteSpace(key) || val == null) continue;
-                        if (string.Equals(pUiMode.GetValue(val, null) as string, "Ancient", StringComparison.OrdinalIgnoreCase)) {
-                            ancientCount++;
-                        }
-                    }
-                    lock (LifecycleSync) {
-                        _ancientCardCount = ancientCount;
-                    }
-                }
-            }
-
-            lock (LifecycleSync) {
-                if (!_spoofTerminal) {
-                    Type spoofType = regentAssembly.GetType(nsPrefix + ".CardUiModeSpoofPatch", false);
-                    MethodInfo mPostfix = spoofType != null
-                        ? RegentCommon.ResolveStaticMethod(spoofType, "Postfix", typeof(void), new Type[] { cardModelType, cardRarityType.MakeByRefType() })
-                        : null;
-                    MethodBody body = null;
-                    try { if (mPostfix != null) body = mPostfix.GetMethodBody(); } catch {}
-                    byte[] ilBytes = body != null ? body.GetILAsByteArray() : null;
-                    int ilLen = ilBytes != null ? ilBytes.Length : 0;
-                    string reason = mPostfix == null ? "CardUiModeSpoofPatch.Postfix missing" : "PreInlinedSmallWrapper(il=" + ilLen + "B)";
-                    _spoofTerminal = true;
-                    _spoofStatusTag = mPostfix == null ? "Unsupported" : "Skipped(PreInlined)";
-                    _spoofFailureReason = reason;
-                    registry.Record(PatchRegistry.BuildModuleKey(UiSpoofAdapterName, regentAssembly), "CardUiModeSpoofPatch.Postfix", HookInstallStatus.Unsupported, reason);
-                }
-
-                if (!_tinyTerminal) {
-                    Type tinyPatchType = regentAssembly.GetType(nsPrefix + ".TinyCardBannerColorPatch", false);
-                    MethodInfo mGetBanner = RegentCommon.ResolveInstanceMethod(tinyCardType, "GetBannerColor", new Type[] { cardRarityType });
-                    string tinyReason = (tinyPatchType != null && mGetBanner != null)
-                        ? "NoCardModelParamInGetBannerColor"
-                        : "TinyCardBannerColorPatch or GetBannerColor missing";
-                    _tinyTerminal = true;
-                    _tinyStatusTag = (tinyPatchType != null && mGetBanner != null) ? "Skipped(NoModelParam)" : "Unsupported";
-                    _tinyFailureReason = tinyReason;
-                    registry.Record(PatchRegistry.BuildModuleKey(TinyCardAdapterName, regentAssembly), "TinyCardBannerColorPatch.Postfix", HookInstallStatus.Unsupported, tinyReason);
-                }
-            }
-        }
-
         private static void RecordTextUnsupported(PatchRegistry registry, string adapterKey, string targetDesc, string reason) {
             MarkTextTerminal(false, "Unsupported", reason);
             registry.Record(adapterKey, targetDesc, HookInstallStatus.Unsupported, reason);
@@ -509,20 +333,5 @@ namespace Sts2PerfCompatFix {
             }
         }
 
-        private static void MarkSpoofTerminal(string statusTag, string reason) {
-            lock (LifecycleSync) {
-                _spoofTerminal = true;
-                _spoofStatusTag = statusTag;
-                _spoofFailureReason = reason;
-            }
-        }
-
-        private static void MarkTinyTerminal(string statusTag, string reason) {
-            lock (LifecycleSync) {
-                _tinyTerminal = true;
-                _tinyStatusTag = statusTag;
-                _tinyFailureReason = reason;
-            }
-        }
     }
 }

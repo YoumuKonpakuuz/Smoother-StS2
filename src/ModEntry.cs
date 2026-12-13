@@ -37,7 +37,7 @@ namespace Sts2PerfCompatFix {
             try { asmLoc = typeof(ModEntry).Assembly.Location; } catch {}
             CompatConfig.ApplyLocalFileOverrides(asmLoc, false);
             PerfModConfig.InitializeCrashPreference(asmLoc);
-            SpinePtrcallPoc.TryInitializeOnce(asmLoc);
+            SpinePtrcallPoc.BeginImageHash();
             GD.Print("[Sts2PerfCompatFix] Initializing " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ") " + Diagnostics.GetModBinaryIdentity() + " cfg=" + CompatConfig.ConfigSourceTag + "...");
             if (CompatConfig.ConfigSourceTag != null && CompatConfig.ConfigSourceTag.IndexOf("CfgReadError", StringComparison.Ordinal) >= 0) {
                 GD.PushWarning("[Sts2PerfCompatFix] Config read error, using active defaults: " + CompatConfig.ConfigSourceTag);
@@ -54,15 +54,18 @@ namespace Sts2PerfCompatFix {
             }
             Diagnostics.InitClrGcMonitor();
             SpineAutoPlayerAdapter.TryInstall(_registry);
+            BackupTextAdapter.TryInstall(_registry);
+            CardColorAdapter.TryInstall(_registry);
+            CardPoolAdapter.TryInstall(_registry);
             VanillaTelemetryAdapter.TryInstallVanilla(_registry, AttachMonitorAction);
             SharedPreloadAndCombatHooks.TryInstall(_registry);
             HarmonyModuleCacheAdapter.TryInstall(_registry);
             CombatStateHookCapacityAdapter.TryInstall(_registry);
             CombatStatePlayersSnapshotAdapter.TryInstall(_registry);
-            CardModelPileFastPathAdapter.TryInstall(_registry);
-            ControllerInputsCacheAdapter.TryInstall(_registry);
             CombatModSubscribersAdapter.TryInstallBaseLib(_registry);
             RunExternalPortraitWarmupAdapter.TryInstall(_registry);
+            RunAssets.Install(_registry);
+            LabelMetrics.Install(_registry);
             PreloadGcThrottleAdapter.TryInstall(_registry);
             GodotStringNameAsciiAdapter.TryInstall(_registry);
             RichTextSineAdapter.ArmDeferredInstall();
@@ -77,6 +80,7 @@ namespace Sts2PerfCompatFix {
                 TryInstallModAdapter(loaded[i], allowSpirePokerWarmup: true);
             }
 
+            SpinePtrcallPoc.TryInitializeOnce(asmLoc);
             Diagnostics.LogHookSummary(_registry);
             AttachMonitorAction();
         }
@@ -110,7 +114,7 @@ namespace Sts2PerfCompatFix {
             GodotStringNameAsciiAdapter.TryRunNativeSelfTestOnceOnMainThread();
             // Must run independently of whether _registry has unexamined mod assemblies pending.
             HarmonyModuleCacheAdapter.TryPumpSafeRebuild();
-            bool patchedAny = false;
+            bool patchedAny = LegacyTrackInput.InstallWhenReady(_registry);
             if (RichTextSineAdapter.TryCompleteDeferredInstall(_registry)) {
                 patchedAny = true;
             }
@@ -124,9 +128,6 @@ namespace Sts2PerfCompatFix {
                 patchedAny = true;
             }
             if (RegentPortraitAdapter.TryCompleteDeferredInstall(_registry)) {
-                patchedAny = true;
-            }
-            if (RegentTextAndTinyCardAdapter.TryCompleteDeferredInstall(_registry)) {
                 patchedAny = true;
             }
             if (CombatModSubscribersAdapter.TryCompleteDeferredInstall(_registry)) {
@@ -173,6 +174,14 @@ namespace Sts2PerfCompatFix {
                 RegentPortraitAdapter.TryInstall(asm, _registry);
                 RegentFrameMaskSafetyAdapter.TryInstall(asm, _registry);
                 RegentTextAndTinyCardAdapter.TryInstall(asm, _registry);
+                return true;
+            }
+            if (string.Equals(name, "Merchant2CuteII", StringComparison.OrdinalIgnoreCase)) {
+                if (CompatConfig.EnableHarmonyModuleCache) ModLookupAdapter.TryInstall(asm, _registry, true);
+                return true;
+            }
+            if (string.Equals(name, "ClaudeFool", StringComparison.OrdinalIgnoreCase)) {
+                ClaudeFoolAdapter.TryInstall(asm, _registry);
                 return true;
             }
             if (string.Equals(name, "RegentFX", StringComparison.OrdinalIgnoreCase)) {

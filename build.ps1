@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$ManagedDir = "",
     [string]$BaseLibDir = "",
     [switch]$SkipTests,
@@ -31,17 +31,19 @@ function Resolve-Sts2Dir {
 }
 
 $ManagedDir = Resolve-Sts2Dir -Explicit $ManagedDir -EnvVarName "STS2_MANAGED_DIR" -RequiredFile "sts2.dll" -Candidates @(
-    "C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64"
+    "C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64",
+    "E:\SteamLibrary\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64"
 )
 $BaseLibDir = Resolve-Sts2Dir -Explicit $BaseLibDir -EnvVarName "STS2_BASELIB_DIR" -RequiredFile "BaseLib.dll" -Candidates @(
-    "C:\Program Files (x86)\Steam\steamapps\workshop\content\2868840\3737335127\BaseLib"
+    "C:\Program Files (x86)\Steam\steamapps\workshop\content\2868840\3737335127\BaseLib",
+    "E:\SteamLibrary\steamapps\workshop\content\2868840\3737335127\BaseLib"
 )
 
 if ($ReleasePackage -and $SkipTests) {
     throw "ReleasePackage mode forbids -SkipTests."
 }
 
-Write-Host "=== Sts2PerfCompatFix 1.0.0-beta.7 Build & Verification ==="
+Write-Host "=== Sts2PerfCompatFix 1.0.0-beta.8 Build & Verification ==="
 Write-Host "Project Root : $root"
 Write-Host "Game Managed : $ManagedDir (read-only)"
 Write-Host "BaseLib Dir  : $BaseLibDir (read-only)"
@@ -50,10 +52,10 @@ if ($ReleasePackage) {
 }
 
 if (-not (Test-Path (Join-Path $ManagedDir "sts2.dll"))) {
-    throw "sts2.dll not found under $ManagedDir. Pass -ManagedDir or set STS2_MANAGED_DIR."
+    throw "sts2.dll not found under $ManagedDir"
 }
 if (-not (Test-Path (Join-Path $BaseLibDir "BaseLib.dll"))) {
-    throw "BaseLib.dll not found under $BaseLibDir. Pass -BaseLibDir or set STS2_BASELIB_DIR."
+    throw "BaseLib.dll not found under $BaseLibDir"
 }
 
 $sdks = @()
@@ -134,6 +136,11 @@ if ($BuildSpinePoc) {
         if ($LASTEXITCODE -ne 0) { throw "Spine PoC native DLL compilation #1 failed." }
         & $compiler '-std=c++17' -O2 -Wall -Wextra -Werror -s -shared -static-libgcc -static-libstdc++ -DNOMINMAX -D_WIN32_WINNT=0x0A00 '-Wl,--no-insert-timestamp' '-Wl,--disable-auto-image-base' '-Wl,--image-base,0x180000000' 'spine_poc\Sts2SpinePtrcallPoc.cpp' -o 'out\_poc_repro\Sts2SpinePtrcallPoc.dll'
         if ($LASTEXITCODE -ne 0) { throw "Spine PoC native DLL compilation #2 failed." }
+        # Exercise the real dispatcher with a local mock. This executable stays in the build scratch folder.
+        & $compiler '-std=c++17' -O2 -Wall -Wextra -Werror -s -static -DNOMINMAX -D_WIN32_WINNT=0x0A00 'tests\SpineAttributeTests.cpp' -o 'out\_poc_repro\SpineAttributeTests.exe'
+        if ($LASTEXITCODE -ne 0) { throw "Spine attribute test compilation failed." }
+        & '.\out\_poc_repro\SpineAttributeTests.exe'
+        if ($LASTEXITCODE -ne 0) { throw "Spine attribute tests failed." }
     } finally {
         Pop-Location
     }
@@ -279,7 +286,7 @@ foreach ($f in $srcFiles) {
 }
 
 $projectInputHashes = [ordered]@{}
-foreach ($rel in @("Sts2PerfCompatFix.csproj", "Sts2PerfCompatFix.json", "build.ps1", "capture/Sts2CrashCapture.cpp", "capture/Sts2CrashCapture.manifest", "capture/Sts2CrashCapture.rc", "spine_poc/Sts2SpinePtrcallPoc.cpp", "spine_poc/Sts2SpinePtrcallPoc.gdextension", "tests/VerifyLogic.csproj", "tests/VerifyLogic.cs", "tests/RegentV112RegressionTests.cs", "tests/Beta3AllocOptimizationTests.cs", "tests/Beta4LongHitchOptimizationTests.cs", "tests/Beta5SwitchConsolidationTests.cs")) {
+foreach ($rel in @("Sts2PerfCompatFix.csproj", "Sts2PerfCompatFix.json", "build.ps1", "capture/Sts2CrashCapture.cpp", "capture/Sts2CrashCapture.manifest", "capture/Sts2CrashCapture.rc", "spine_poc/Sts2SpinePtrcallPoc.cpp", "spine_poc/SpineAttributeHistory.h", "tests/SpineAttributeTests.cpp", "spine_poc/Sts2SpinePtrcallPoc.gdextension", "tests/VerifyLogic.csproj", "tests/VerifyLogic.cs", "tests/RegentV112RegressionTests.cs", "tests/Beta3AllocOptimizationTests.cs", "tests/Beta4LongHitchOptimizationTests.cs")) {
     $fp = Join-Path $root $rel
     if (Test-Path $fp) {
         $projectInputHashes[$rel] = (Get-FileHash $fp -Algorithm SHA256).Hash
@@ -413,7 +420,7 @@ if ($ReleasePackage) {
         if ($manifestParsed.id -ne "Sts2PerfCompatFix" -or
             $manifestParsed.name -ne "综合模组优化" -or
             $manifestParsed.author -ne "Marisa666" -or
-            $manifestParsed.version -ne "1.0.0-beta.7" -or
+            $manifestParsed.version -ne "1.0.0-beta.8" -or
             $manifestParsed.has_pck -ne $false -or
             $manifestParsed.has_dll -ne $true -or
             $manifestParsed.dependencies.Count -lt 1 -or
@@ -446,7 +453,7 @@ if ($ReleasePackage) {
         $pkgMeta = [ordered]@{
             builtAt = (Get-Date).ToString("o")
             packageDir = $pkgManifestLabel
-            version = "1.0.0-beta.7"
+            version = "1.0.0-beta.8"
             dllSha256 = $stageDllHash
             dllBytes = (Get-Item (Join-Path $finalPkgDir "Sts2PerfCompatFix.dll")).Length
             helperSha256 = $helperHash

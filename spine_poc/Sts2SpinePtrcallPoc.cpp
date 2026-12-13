@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include "SpineAttributeHistory.h"
 
 namespace {
 
@@ -212,8 +213,7 @@ inline TlsThreadState* get_tls_state() {
     slot->last_was_add = 0;
     slot->in_dispatch = 0;
     slot->reentered_in_scope = 0;
-    TlsSetValue(idx, slot);
-    return slot;
+    return TlsSetValue(idx, slot) ? slot : nullptr;
 }
 
 inline void clear_tls_pair(TlsThreadState* tls) {
@@ -469,6 +469,7 @@ uint64_t g_surface_count_rejects = 0;
 uint64_t g_callsite_rejects = 0;
 uint64_t g_arg_shape_rejects = 0;
 uint64_t g_reentrancy_skips = 0;
+uint32_t g_nested_mesh_get = 0;
 uint64_t g_mesh_add_ret_rva = 0;
 uint64_t g_mesh_add_caller_rva = 0;
 uint64_t g_mesh_get_ret_rva = 0;
@@ -726,6 +727,70 @@ cleanup:
     return ok;
 }
 
+// Only dynamic Spine surfaces that passed the readback self-test and pairing
+// checks may enter this path. Position data and material changes are untouched.
+namespace attr {
+using ReadBytes = const uint8_t* (*)(GDExtensionConstTypePtr, GDExtensionInt);
+ReadBytes read_bytes = nullptr;
+GDExtensionMethodBindPtr update = nullptr, remove_surface = nullptr, raw_add = nullptr, clear_mesh = nullptr;
+TlsThreadState* owner = nullptr;
+SpineAttributeHistory history = {};
+uint64_t generation = 1;
+uint64_t seen = 0, eligible = 0, avoided = 0;
+static_assert(SpineAttributeHistory::Stride == kAttributeStrideBytes);
+
+inline uint64_t epoch() { return __atomic_load_n(&generation, __ATOMIC_ACQUIRE); }
+inline bool modifies(GDExtensionMethodBindPtr mb) {
+    return mb==update || mb==g_mb_free_rid || mb==g_mb_add || mb==clear_mesh || mb==remove_surface || mb==raw_add;
+}
+inline void revoke() {
+    __atomic_add_fetch(&generation, 1ULL, __ATOMIC_ACQ_REL);
+}
+bool requested() {
+    // Support independent A/B checks without modifying the saved configuration.
+    wchar_t mode[2] = {};
+    return GetEnvironmentVariableW(L"STS2_SPINE_ATTRIBUTE_DEDUP", mode, 2) != 1 || mode[0] != L'0';
+}
+void activate() {
+    if (read_bytes && g_pba_size && update && remove_surface && raw_add && clear_mesh && g_mb_free_rid)
+        owner = get_tls_state();
+}
+// Called from the Spine dispatch only, with the original RenderingServer.
+bool skip(TlsThreadState* tls, GDExtensionMethodBindPtr mb,
+          const GDExtensionConstTypePtr* args, GDExtensionTypePtr ret) {
+    // Deinitialization closes the same gate as the existing readback bypass.
+    if (!modifies(mb) || !__atomic_load_n(&g_bypass_active, __ATOMIC_ACQUIRE)) return false;
+    if (tls!=owner || !args || !args[0]) { revoke(); return false; }
+    uint64_t rid = 0;
+    std::memcpy(&rid, args[0], sizeof(rid));
+    if (mb!=update) {
+        history.forget(rid);
+        return false;
+    }
+    ++seen;
+    const uint64_t version = epoch();
+    auto* e = history.find(rid, version);
+    if (!e) return false;
+    if (ret || !args[1] || !args[2] || !args[3]) { history.forget(rid); return false; }
+
+    int64_t surface = -1, offset = -1;
+    std::memcpy(&surface, args[1], sizeof(surface));
+    std::memcpy(&offset, args[2], sizeof(offset));
+    if (surface!=0 || offset!=0 ||
+        call_packed_size(g_pba_size, static_cast<const PackedStorage*>(args[3])) != e->bytes) {
+        history.forget(rid);
+        return false;
+    }
+    ++eligible;
+    // A changed payload is copied and forwarded synchronously. Any nested
+    // mutation revokes the snapshot before another lookup can reuse it.
+    const uint8_t* bytes = read_bytes(args[3],0);
+    if (!history.unchanged(*e,bytes) || epoch()!=version) return false;
+    ++avoided;
+    return true;
+}
+} // namespace attr
+
 void ptrcall_dispatch(
     GDExtensionMethodBindPtr p_method_bind,
     GDExtensionObjectPtr p_instance,
@@ -739,6 +804,8 @@ void ptrcall_dispatch(
     if (tls && tls->in_dispatch != 0) {
         tls->reentered_in_scope = 1;
         __atomic_add_fetch(&g_reentrancy_skips, 1ULL, __ATOMIC_RELAXED);
+        if (p_method_bind && p_method_bind==g_mb_get) __atomic_add_fetch(&g_nested_mesh_get,1U,__ATOMIC_RELAXED);
+        if (attr::owner && p_instance==g_rs_singleton && attr::modifies(p_method_bind)) attr::revoke();
         clear_tls_pair(tls);
         if (orig) orig(p_method_bind, p_instance, p_args, r_ret);
         return;
@@ -746,6 +813,13 @@ void ptrcall_dispatch(
     if (tls) {
         tls->reentered_in_scope = 0;
         tls->in_dispatch = 1;
+    }
+
+    if (p_instance==g_rs_singleton && attr::owner && orig && attr::skip(tls,p_method_bind,p_args,r_ret)) {
+        clear_tls_pair(tls);
+        tls->reentered_in_scope = 0;
+        tls->in_dispatch = 0;
+        return;
     }
 
     GDExtensionMethodBindPtr mb_add = __atomic_load_n(&g_mb_add, __ATOMIC_ACQUIRE);
@@ -877,6 +951,7 @@ void ptrcall_dispatch(
                     const int64_t a_bytes = paired_vcount * static_cast<int64_t>(kAttributeStrideBytes);
                     if (synthesize_surface_dict_into(r_ret, fmt, v_bytes, a_bytes, 0)) {
                         __atomic_add_fetch(&g_bypass_hits, 1ULL, __ATOMIC_RELAXED);
+                        if (tls && tls==attr::owner) attr::history.attach(paired_rid,attr::epoch(),paired_vcount);
                         synthesized = true;
                     }
                 }
@@ -975,6 +1050,8 @@ void write_deinit_sidecar_if_configured(GDExtensionInitializationLevel level) {
     append_raw_u64(json, sizeof(json), &pos, __atomic_load_n(&g_mesh_add_calls, __ATOMIC_RELAXED));
     append_raw_str(json, sizeof(json), &pos, ",\n  \"meshGetCalls\": ");
     append_raw_u64(json, sizeof(json), &pos, __atomic_load_n(&g_mesh_get_calls, __ATOMIC_RELAXED));
+    append_raw_str(json, sizeof(json), &pos, ",\n  \"nestedMeshGets\": ");
+    append_raw_u64(json, sizeof(json), &pos, __atomic_load_n(&g_nested_mesh_get, __ATOMIC_RELAXED));
     append_raw_str(json, sizeof(json), &pos, ",\n  \"pairedMeshGetCalls\": ");
     append_raw_u64(json, sizeof(json), &pos, __atomic_load_n(&g_paired_mesh_get_calls, __ATOMIC_RELAXED));
     append_raw_str(json, sizeof(json), &pos, ",\n  \"bypassHits\": ");
@@ -995,6 +1072,7 @@ void on_initialize(void*, GDExtensionInitializationLevel) {}
 void on_deinitialize(void*, GDExtensionInitializationLevel level) {
     // Always disable bypass IMMEDIATELY at start of deinitialization regardless of level.
     __atomic_store_n(&g_bypass_active, 0, __ATOMIC_RELEASE);
+    attr::revoke();
     __atomic_add_fetch(&g_deinit_seen, 1, __ATOMIC_RELEASE);
     if (level == GDEXTENSION_INITIALIZATION_SCENE) {
         write_deinit_sidecar_if_configured(level);
@@ -1038,6 +1116,10 @@ inline bool resolve_rs_and_builtins() {
     GDExtensionMethodBindPtr mb_off = get_mb(sn_dtor, &sn_rs, "mesh_surface_get_format_offset", kHashMeshGetFormatOffset);
     GDExtensionMethodBindPtr mb_vs = get_mb(sn_dtor, &sn_rs, "mesh_surface_get_format_vertex_stride", kHashMeshGetFormatStride);
     GDExtensionMethodBindPtr mb_as = get_mb(sn_dtor, &sn_rs, "mesh_surface_get_format_attribute_stride", kHashMeshGetFormatStride);
+    attr::update = get_mb(sn_dtor,&sn_rs,"mesh_surface_update_attribute_region",2900195149LL);
+    attr::raw_add = get_mb(sn_dtor,&sn_rs,"mesh_add_surface",1217542888LL);
+    attr::remove_surface = get_mb(sn_dtor,&sn_rs,"mesh_surface_remove",3411492887LL);
+    attr::clear_mesh = get_mb(sn_dtor,&sn_rs,"mesh_clear",2722037293LL);
     sn_dtor(&sn_rs);
 
     __atomic_store_n(&g_rs_singleton, rs_obj, __ATOMIC_RELEASE);
@@ -1506,6 +1588,10 @@ void reset_poc_runtime_state() {
     __atomic_store_n(&g_callsite_rejects, 0ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&g_arg_shape_rejects, 0ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&g_reentrancy_skips, 0ULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_nested_mesh_get, 0U, __ATOMIC_RELAXED);
+    attr::owner = nullptr;
+    attr::revoke();
+    attr::seen = attr::eligible = attr::avoided = 0;
     __atomic_store_n(&g_mesh_add_ret_rva, 0ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&g_mesh_add_caller_rva, 0ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&g_mesh_get_ret_rva, 0ULL, __ATOMIC_RELAXED);
@@ -1657,6 +1743,7 @@ __declspec(dllexport) GDExtensionBool sts2_spine_poc_entry(
     g_proc_var_type = fn_from_proc<GDExtensionInterfaceVariantGetType>(p_get_proc_address, "variant_get_type");
     g_proc_arr_idx_const = fn_from_proc<GDExtensionInterfaceArrayOperatorIndexConst>(p_get_proc_address, "array_operator_index_const");
     g_proc_dict_idx_const = fn_from_proc<GDExtensionInterfaceDictionaryOperatorIndexConst>(p_get_proc_address, "dictionary_operator_index_const");
+    attr::read_bytes = fn_from_proc<attr::ReadBytes>(p_get_proc_address,"packed_byte_array_operator_index_const");
     g_proc_pvec2_idx = fn_from_proc<GDExtensionInterfacePackedVector2ArrayOperatorIndex>(p_get_proc_address, "packed_vector2_array_operator_index");
     g_proc_pcol_idx = fn_from_proc<GDExtensionInterfacePackedColorArrayOperatorIndex>(p_get_proc_address, "packed_color_array_operator_index");
     g_proc_pint32_idx = fn_from_proc<GDExtensionInterfacePackedInt32ArrayOperatorIndex>(p_get_proc_address, "packed_int32_array_operator_index");
@@ -1896,6 +1983,7 @@ __declspec(dllexport) int32_t sts2_spine_poc_activate_live(
 
     if (req_mode == 1 && __atomic_load_n(&g_selftest_passed, __ATOMIC_ACQUIRE) != 0) {
         __atomic_store_n(&g_bypass_active, 1, __ATOMIC_RELEASE);
+        if (attr::requested()) attr::activate();
     }
 
     int32_t rc = sts2_spine_poc_install_at_slot(reinterpret_cast<void**>(unique_slot), g_proc_ptrcall);
@@ -1908,6 +1996,16 @@ __declspec(dllexport) int32_t sts2_spine_poc_activate_live(
     __atomic_store_n(&g_installed, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_status_code, 0, __ATOMIC_RELEASE);
     return 0;
+}
+
+__declspec(dllexport) int sts2_spine_poc_attribute_counts(uint64_t* seen, uint64_t* eligible, uint64_t* avoided) {
+    DWORD idx = __atomic_load_n(&g_tls_index, __ATOMIC_ACQUIRE);
+    if (!seen || !eligible || !avoided || !attr::owner ||
+        idx == TLS_OUT_OF_INDEXES || TlsGetValue(idx) != attr::owner) return 0;
+    *seen=attr::seen;
+    *eligible=attr::eligible;
+    *avoided=attr::avoided;
+    return 1;
 }
 
 __declspec(dllexport) void sts2_spine_poc_read_timing_totals(
@@ -1938,7 +2036,7 @@ __declspec(dllexport) void sts2_spine_poc_get_snapshot(Sts2SpinePocSnapshot* out
     out_snap->deinit_sidecar_written = __atomic_load_n(&g_deinit_sidecar_written, __ATOMIC_ACQUIRE);
     out_snap->status_code = __atomic_load_n(&g_status_code, __ATOMIC_ACQUIRE);
     out_snap->match_count = __atomic_load_n(&g_match_count, __ATOMIC_ACQUIRE);
-    out_snap->reserved_pad = 0U;
+    out_snap->reserved_pad = __atomic_load_n(&g_nested_mesh_get, __ATOMIC_RELAXED);
     out_snap->slot_rva = __atomic_load_n(&g_slot_rva, __ATOMIC_ACQUIRE);
     out_snap->module_base = __atomic_load_n(&g_module_base, __ATOMIC_ACQUIRE);
     out_snap->module_size = __atomic_load_n(&g_module_size, __ATOMIC_ACQUIRE);

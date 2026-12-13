@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
+using MegaCrit.Sts2.Core.Modding;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,6 +21,7 @@ namespace Sts2PerfCompatFix {
 
         private static BoundedAsyncLogWriter _writer;
         private static ClrGcMonitor _clrGcMonitor;
+        private static CombatPacing _combatPacing;
         private static CombatFrameWindowRecorder _combatFrameRecorder;
         private static long _combatRecorderFrameSeq;
         private static volatile bool _shutDown;
@@ -29,7 +33,7 @@ namespace Sts2PerfCompatFix {
         // Per-frame monitor state (Main Thread only)
         private static bool _frameHookAttached;
         private static long _lastFrameTicks;
-        private static long _lastFrameAllocBytes;
+        private static long _lastFrameAllocBytes, _lastFramePaused;
         private static int _lastGc0;
         private static int _lastGc1;
         private static int _lastGc2;
@@ -172,6 +176,10 @@ namespace Sts2PerfCompatFix {
                 GD.Print("[Sts2PerfCompatFix] Diagnostics log: " + fullPath);
                 GD.Print("[Sts2PerfCompatFix] Effective config: " + effective);
                 if (CompatConfig.EnableCombatPerfTelemetry) {
+                    // Always keep the peak and tail counts. Detailed drawing
+                    // timestamps require two more engine callbacks per frame.
+                    _watchDraw = System.Environment.GetEnvironmentVariable("STS2_COMBAT_SLICES") == "1";
+                    _combatPacing = new CombatPacing(EnqueueNote, true);
                     string combatFramePath = System.Environment.GetEnvironmentVariable("STS2_COMBAT_FRAME_LOG");
                     if (!string.IsNullOrWhiteSpace(combatFramePath)) {
                         _combatFrameRecorder = new CombatFrameWindowRecorder(combatFramePath.Trim(), 65536);
@@ -200,6 +208,85 @@ namespace Sts2PerfCompatFix {
             EnqueueNote("HOOKS " + s);
         }
 
+        private static DrawClock _clock;
+        private static bool _watchDraw, _drawAttached;
+
+        private static void PreDraw() {
+            if (Thread.CurrentThread.ManagedThreadId == MainThreadId) _clock.Pre(Stopwatch.GetTimestamp());
+        }
+
+        private static void PostDraw() {
+            if (Thread.CurrentThread.ManagedThreadId == MainThreadId) _clock.Post(Stopwatch.GetTimestamp());
+        }
+
+        // Subscribe only while fighting. A missing/repeated pair is unknown,
+        // including the first interval at the transition into combat.
+        private static void TrackDraw(bool active) {
+            if (_drawAttached == active || !_watchDraw) return;
+            _clock = default(DrawClock);
+            try {
+                if (active) {
+                    RenderingServer.FramePreDraw += PreDraw;
+                    RenderingServer.FramePostDraw += PostDraw;
+                } else {
+                    RenderingServer.FramePreDraw -= PreDraw;
+                    RenderingServer.FramePostDraw -= PostDraw;
+                }
+                _drawAttached = active;
+            } catch (Exception e) {
+                _watchDraw = false;
+                try { RenderingServer.FramePreDraw -= PreDraw; } catch {}
+                try { RenderingServer.FramePostDraw -= PostDraw; } catch {}
+                _drawAttached = false;
+                EnqueueNote("Draw timing unavailable " + e.GetType().Name);
+            }
+        }
+
+        // RenderingServer outlives CSharpLanguage. A static signal handler
+        // left on it can still be queried after the managed bridge is gone.
+        // Only the root window's final exit calls this, never room or menu changes.
+        internal static bool IsModDrawAction(Delegate callback, int flags, HashSet<Assembly> loaded) {
+            return flags == 0 && callback is Action && callback.Target == null &&
+                callback.Method.IsStatic && callback.GetInvocationList().Length == 1 &&
+                loaded.Contains(callback.Method.Module.Assembly);
+        }
+
+        private static void DetachModDrawActions() {
+            int detached = 0, errors = 0;
+            try {
+                var loaded = new HashSet<Assembly>();
+                foreach (var mod in ModManager.Mods) {
+                    if (mod.state != ModLoadState.Loaded || mod.assemblies == null) continue;
+                    foreach (var assembly in mod.assemblies)
+                        if (assembly != null && assembly != typeof(Diagnostics).Assembly && assembly != typeof(ModManager).Assembly &&
+                            assembly != typeof(GodotObject).Assembly) loaded.Add(assembly);
+                }
+                var renderer = RenderingServer.Singleton;
+                foreach (string name in new[] { "frame_pre_draw", "frame_post_draw" }) {
+                    using (var signal = new StringName(name))
+                    using (var snapshot = (Godot.Collections.Array)renderer.GetSignalConnectionList(signal)) {
+                        for (int i = 0; i < snapshot.Count; ++i) {
+                            try {
+                                using (var item = snapshot[i])
+                                using (var row = item.AsGodotDictionary())
+                                using (var value = row["callable"])
+                                using (var flags = row["flags"]) {
+                                    var call = value.AsCallable();
+                                    if (!IsModDrawAction(call.Delegate, flags.AsInt32(), loaded) ||
+                                        !renderer.IsConnected(signal, call)) continue;
+                                    renderer.Disconnect(signal, call);
+                                    if (renderer.IsConnected(signal, call)) errors++;
+                                    else detached++;
+                                }
+                            } catch (Exception) { errors++; }
+                        }
+                    }
+                }
+            } catch (Exception) { errors++; }
+            if (detached > 0 || errors > 0)
+                EnqueueNote("RenderExit detached=" + detached + " errors=" + errors);
+        }
+
         public static void AttachFrameMonitor(Action onEachFrameDrain) {
             if (_frameHookAttached) return;
             SceneTree tree = Engine.GetMainLoop() as SceneTree;
@@ -209,10 +296,12 @@ namespace Sts2PerfCompatFix {
             }
 
             _frameHookAttached = true;
+            SpineMeshGroups.Attach(tree);
             MainThreadFrameClock.Attach(Thread.CurrentThread.ManagedThreadId);
             _lastFrameTicks = Stopwatch.GetTimestamp();
             _lastSummaryTicks = _lastFrameTicks;
             _lastFrameAllocBytes = GC.GetAllocatedBytesForCurrentThread();
+            _lastFramePaused = GC.GetTotalPauseDuration().Ticks;
             _lastGc0 = GC.CollectionCount(0);
             _lastGc1 = GC.CollectionCount(1);
             _lastGc2 = GC.CollectionCount(2);
@@ -222,6 +311,8 @@ namespace Sts2PerfCompatFix {
             };
             if (tree.Root != null) {
                 tree.Root.TreeExiting += delegate {
+                    DetachModDrawActions();
+                    ClaudeFoolAdapter.OnRootExiting();
                     Shutdown("RootTreeExiting");
                 };
             }
@@ -234,6 +325,12 @@ namespace Sts2PerfCompatFix {
         public static void Shutdown(string reason) {
             if (_shutDown) return;
             _shutDown = true;
+            if (Thread.CurrentThread.ManagedThreadId == MainThreadId) {
+                TrackDraw(false);
+                SpineMeshGroups.Shutdown();
+                LabelMetrics.Shutdown();
+                RunAssets.Release();
+            }
             SpirePokerLiteralCacheBridge.ShutdownCleanup();
             SpirePokerSilhouetteMaskBridge.ShutdownCleanup();
             SpirePokerVfxWarmup.ShutdownDrain();
@@ -244,6 +341,8 @@ namespace Sts2PerfCompatFix {
                 try { GD.Print("[Sts2PerfCompatFix] SpinePtrcallPoc " + SpinePtrcallPoc.GetStatusSummaryForLog()); } catch {}
             }
             SpinePtrcallPoc.WriteReportSafe("Shutdown:" + reason);
+            if (_combatPacing != null && Thread.CurrentThread.ManagedThreadId == MainThreadId)
+                EnqueueNote(_combatPacing.Finish());
             if (_combatFrameRecorder != null && _combatFrameRecorder.IsEnabled) {
                 string flushErr;
                 bool flushedOk = _combatFrameRecorder.FlushToFile(out flushErr);
@@ -282,6 +381,8 @@ namespace Sts2PerfCompatFix {
             //    so late assembly drains and SpirePoker warmup never stall without telemetry.
             long callbackStart = Stopwatch.GetTimestamp();
             MainThreadFrameClock.AdvanceFrame(Thread.CurrentThread.ManagedThreadId);
+            FoolShaders.Tick();
+            FoolWarmPacing.Tick();
             if (PerfModConfig.NeedsLocalizationHook) {
                 PerfModConfig.EnsureLocalizationReadySafe();
             }
@@ -289,6 +390,7 @@ namespace Sts2PerfCompatFix {
                 SpinePtrcallPoc.RecordFrameBoundary(callbackStart);
             }
             double sinceInitMs = (callbackStart - InitTicks) * TicksToMs;
+            CombatCodeWarmup.Pump(sinceInitMs);
 
             if (!CompatConfig.EnableBasicDiagnostics) {
                 if (onEachFrameDrain != null) {
@@ -300,6 +402,15 @@ namespace Sts2PerfCompatFix {
             }
 
             long frameTicks = callbackStart - _lastFrameTicks;
+            LightBand band = _drawAttached ? _clock.Read(_lastFrameTicks, callbackStart) : LightBand.Unknown;
+            // The event listener reports GC reasons asynchronously. Sample the
+            // cumulative clock at the frame boundary for the light-frame marker.
+            long framePaused = -1;
+            if (_clrGcMonitor != null) {
+                long pause = GC.GetTotalPauseDuration().Ticks;
+                framePaused = pause - _lastFramePaused;
+                _lastFramePaused = pause;
+            }
             _lastFrameTicks = callbackStart;
 
             long curAlloc = GC.GetAllocatedBytesForCurrentThread();
@@ -388,6 +499,13 @@ namespace Sts2PerfCompatFix {
 
             CombatPerfFrameSample combatSample;
             bool hasCombatSample = CombatPerfTelemetry.CaptureFrameSampleIfEnabled(out combatSample);
+            if (_watchDraw) TrackDraw(hasCombatSample && sample.PastBoot && combatSample.Phase == CombatWindowPhase.CombatPlay);
+            if (hasCombatSample && sample.PastBoot && _combatPacing != null) {
+                string complete = _combatPacing.Observe(combatSample.Phase, combatSample.ActiveCombatToken,
+                    combatSample.CardPlayCount, frameMs, combatSample.PipeDelta.Canvas, combatSample.CardDrawCount,
+                    framePaused, tSpirePump * TicksToMs, band);
+                if (complete != null) EnqueueNote(complete);
+            }
             if (hasCombatSample && sample.PastBoot && _combatFrameRecorder != null && _combatFrameRecorder.IsEnabled) {
                 _combatRecorderFrameSeq++;
                 _combatFrameRecorder.TryRecord(
@@ -702,9 +820,8 @@ namespace Sts2PerfCompatFix {
                 RegentHighlightScopeStats rhs = RegentScopeAdapter.GetHighlightStatsSnapshot();
                 RegentPortraitScopeStats rps = RegentPortraitAdapter.GetPortraitScopeStatsSnapshot();
                 RegentTextScopeStats rts = RegentTextAndTinyCardAdapter.GetTextStatsSnapshot();
-                RegentTinyCardScopeStats rtcs = RegentTextAndTinyCardAdapter.GetTinyCardStatsSnapshot();
                 sb.AppendFormat(
-                    " | RegentScope[font={0},fontSkip={1},hl={2},hlSkip={3},hlHit={4},hlRest={5},port={6}(skip={7},hit={8},reAnim={9},rest={10},ambig={11}),txt={12}(appSkip={13},clrSkip={14},pass={15}),spoof={16}(skip={17}),tiny={18}(anc={19},skip={20},pass={21})]",
+                    " | RegentScope[font={0},fontSkip={1},hl={2},hlSkip={3},hlHit={4},hlRest={5},port={6}(skip={7},hit={8},reAnim={9},rest={10},ambig={11}),txt={12}(appSkip={13},clrSkip={14},pass={15})]",
                     rfs.StatusTag ?? "unknown",
                     rfs.SkipCalls,
                     rhs.StatusTag ?? "unknown",
@@ -720,13 +837,7 @@ namespace Sts2PerfCompatFix {
                     rts.StatusTag ?? "unknown",
                     rts.ApplySkipCalls,
                     rts.ClearAllSkipCalls,
-                    rts.PassthroughCalls,
-                    rtcs.SpoofStatusTag ?? "unknown",
-                    rtcs.SpoofMissSkips,
-                    rtcs.BannerStatusTag ?? "unknown",
-                    rtcs.AncientCardCount,
-                    rtcs.BannerMissSkips,
-                    rtcs.BannerPassthroughCalls
+                    rts.PassthroughCalls
                 );
             }
             if (CompatConfig.EnableRegentResourceSafety) {
@@ -826,22 +937,6 @@ namespace Sts2PerfCompatFix {
                 );
             }
             {
-                CardModelPileFastStats cpf = CardModelPileFastPathAdapter.GetStatsSnapshot();
-                sb.AppendFormat(
-                    " | CardPileFast[st={0},transApply={1}]",
-                    cpf.StatusTag ?? "unknown",
-                    cpf.TranspilerApplyCount
-                );
-            }
-            {
-                ControllerInputsCacheStats cic = ControllerInputsCacheAdapter.GetStatsSnapshot();
-                sb.AppendFormat(
-                    " | CtrlInputsCache[st={0},transApply={1}]",
-                    cic.StatusTag ?? "unknown",
-                    cic.TranspilerApplyCount
-                );
-            }
-            {
                 CombatModSubscribersStats cms = CombatModSubscribersAdapter.GetStatsSnapshot();
                 sb.AppendFormat(
                     " | CombatModSubs[fused={0}(skip={1},pass={2}),cardMod={3}(skip={4},hit={5}),singleton={6}(transApply={7})]",
@@ -893,7 +988,7 @@ namespace Sts2PerfCompatFix {
             if (CompatConfig.EnablePreloadGcThrottle) {
                 PreloadGcThrottleStats pgc = PreloadGcThrottleAdapter.GetStatsSnapshot();
                 sb.AppendFormat(
-                    " | PreloadGc[st={0},flows={1},runSkip={2},actSkip={3},roomSkip={4},kept={5},forcedHeap={6},forcedTo={7},normRoom={8},outPass={9},unattr={10},extra={11},maxHeapMB={12},transApply={13}]",
+                    " | PreloadGc[st={0},flows={1},runSkip={2},actSkip={3},roomSkip={4},kept={5},forcedHeap={6},forcedTo={7},normRoom={8},outPass={9},unattr={10},extra={11},maxHeapMB={12},transApply={13},roomGcCalls={14},roomGcMs={15:F2},bgRequests={16}]",
                     pgc.StatusTag ?? "unknown",
                     pgc.FlowCount,
                     pgc.RunSkipCount,
@@ -907,9 +1002,17 @@ namespace Sts2PerfCompatFix {
                     pgc.UnattributedPassCount,
                     pgc.ExtraInFlowPassCount,
                     pgc.MaxHeapMB,
-                    pgc.TranspilerApplyCount
+                    pgc.TranspilerApplyCount, pgc.TimedRoomCount, pgc.TimedRoomMs, pgc.BackgroundRoomCount
                 );
             }
+            if (ModLookupAdapter.MissHits > 0 || ModLookupAdapter.NameHits > 0)
+                sb.AppendFormat(" | ModLookup[merchant={0},options={1}]", ModLookupAdapter.MissHits, ModLookupAdapter.NameHits);
+            if (CardPoolAdapter.Empty > 0) sb.Append(" | CardPool[empty=").Append(CardPoolAdapter.Empty).Append("]");
+            if (CardPoolAdapter.Batches > 0) sb.Append(" | CardPrefetch[groups=").Append(CardPoolAdapter.Batches).Append("]");
+            if (CardColorAdapter.Skipped > 0) sb.Append(" | CardColor[skipped=").Append(CardColorAdapter.Skipped).Append("]");
+            if (BackupTextAdapter.DecodedCount > 0) sb.Append(" | ProgressText[reads=").Append(BackupTextAdapter.DecodedCount).Append("]");
+            if (ClaudeFoolAdapter.Labels > 0) sb.AppendFormat(" | CrownFont[labels={0}]", ClaudeFoolAdapter.Labels);
+            if (ListenerSnapshotPool.Enabled) sb.AppendFormat(" | ListenerPool[reuse={0},new={1}]", ListenerSnapshotPool.Hits, ListenerSnapshotPool.Misses);
             _writer.Enqueue(sb.ToString());
         }
 

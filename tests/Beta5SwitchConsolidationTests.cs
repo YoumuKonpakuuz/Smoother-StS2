@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Text;
@@ -156,6 +157,7 @@ namespace Sts2PerfCompatFix.Tests {
         public static void RunAll() {
             TestMasterSubSeparationAndPrecedence();
             TestBeta5MigrationAndNonOverwritingBackup();
+            TestBeta7MigrationRecovery();
             TestAsyncLogBodyMorphologyAndExternalPatchGuards();
             TestAdapterSnapshotDisabledReasonsAndDiagSummary();
         }
@@ -567,26 +569,28 @@ namespace Sts2PerfCompatFix.Tests {
                 PerfModConfig.ResetStaticDefaultsForTest();
                 CompatConfig.ResetDefaults();
 
-                // 3h. Legacy split-key migration + temp write failure via RegisterAndSyncCore fails closed without throwing
+                // 3h. A locked legacy config cannot be replaced and BaseLib cannot register
                 string cfgLegWriteFail = Path.Combine(tmpDir, "legacy_write_fail.cfg");
                 byte[] legWriteOrig = Encoding.UTF8.GetBytes("{\n  \"EnableSpirePokerFxWarmup\": \"False\",\n  \"EnableSpirePokerAdapter\": \"True\"\n}");
                 File.WriteAllBytes(cfgLegWriteFail, legWriteOrig);
-                Directory.CreateDirectory(cfgLegWriteFail + ".tmp");
                 PerfModConfig.ResetStaticDefaultsForTest();
                 CompatConfig.ResetDefaults();
                 int legWriteCalls = 0;
                 string legWriteNote;
-                bool legWriteOk = PerfModConfig.RegisterAndSyncCore(
-                    cfgLegWriteFail,
-                    null,
-                    delegate {
-                        legWriteCalls++;
-                        File.WriteAllText(cfgLegWriteFail, "{\"rewritten\":\"by_baselib\"}");
-                    },
-                    delegate { },
-                    delegate { },
-                    out legWriteNote
-                );
+                bool legWriteOk;
+                using (FileStream locked = new FileStream(cfgLegWriteFail, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read)) {
+                    legWriteOk = PerfModConfig.RegisterAndSyncCore(
+                        cfgLegWriteFail,
+                        null,
+                        delegate {
+                            legWriteCalls++;
+                            File.WriteAllText(cfgLegWriteFail, "{\"rewritten\":\"by_baselib\"}");
+                        },
+                        delegate { },
+                        delegate { },
+                        out legWriteNote
+                    );
+                }
                 Assert(!legWriteOk && legWriteNote.StartsWith("ConfigWriteFailed:", StringComparison.Ordinal),
                     "Legacy split-key temp write failure fails closed cleanly without throwing: " + legWriteNote);
                 Assert(legWriteCalls == 0 && System.Linq.Enumerable.SequenceEqual(File.ReadAllBytes(cfgLegWriteFail), legWriteOrig),
@@ -597,7 +601,7 @@ namespace Sts2PerfCompatFix.Tests {
                 // 3i. beta.6 -> beta.7 retirement migration (strips AWS/NFP with BOM-safe input, preserves active keys & backup)
                 string cfgBeta6 = Path.Combine(tmpDir, "beta6_to_beta7_bom.cfg");
                 string subBeta6 = PerfModConfig.GetBeta5SubPrefsPath(cfgBeta6);
-                string bakBeta6 = cfgBeta6 + ".pre-beta5.bak";
+                string bakBeta6 = cfgBeta6 + ".pre-beta7.bak";
                 string b6JsonText = "{\n" +
                     "  \"EnableSpirePokerOptimization\": \"False\",\n" +
                     "  \"EnableAnimeWaifuSilentAdapter\": \"True\",\n" +
@@ -613,10 +617,10 @@ namespace Sts2PerfCompatFix.Tests {
 
                 string b7Note;
                 Assert(PerfModConfig.MigrateBeta5UserConfigFile(cfgBeta6, subBeta6, out b7Note) &&
-                       b7Note == "Beta5Migrated(Removed=2,PreservedOptIn=0)",
+                       b7Note == "Beta7Migrated(Removed=2,PreservedOptIn=0,Backup=" + Path.GetFileName(bakBeta6) + ")",
                     "beta.6 -> beta.7 migration strips both retired AWS/NFP keys: " + b7Note);
                 Assert(File.Exists(bakBeta6) && System.Linq.Enumerable.SequenceEqual(File.ReadAllBytes(bakBeta6), b6BomBytes),
-                    ".pre-beta5.bak created with exact original BOM bytes on beta.6 -> beta.7 upgrade");
+                    ".pre-beta7.bak created with exact original BOM bytes on beta.6 -> beta.7 upgrade");
                 Dictionary<string, string> d7 = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cfgBeta6, Encoding.UTF8));
                 Assert(!d7.ContainsKey("EnableAnimeWaifuSilentAdapter") &&
                        !d7.ContainsKey("EnableNecrobinderPortraitsAdapter") &&
@@ -636,6 +640,118 @@ namespace Sts2PerfCompatFix.Tests {
             }
         }
 
+
+        private static void TestBeta7MigrationRecovery() {
+            string dir = Path.Combine(Path.GetTempPath(), "sts2_beta7_recovery_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try {
+                string cfg = Path.Combine(dir, "upgrade.cfg");
+                string sub = PerfModConfig.GetBeta5SubPrefsPath(cfg);
+                string history = cfg + ".pre-beta5.bak";
+                string currentBackup = cfg + ".pre-beta7.bak";
+                string nextBackup = cfg + ".pre-beta7.1.bak";
+                byte[] previousVersionBackup = Encoding.UTF8.GetBytes("{\"EnableSpirePokerOptimization\":\"True\"}");
+                byte[] beforeUpgrade = Encoding.UTF8.GetBytes("\uFEFF{\"EnableAnimeWaifuSilentAdapter\":\"False\",\"EnableNecrobinderPortraitsAdapter\":\"True\",\"EnableSpirePokerOptimization\":\"False\"}");
+                byte[] afterDowngradeEdit = Encoding.UTF8.GetBytes("{\"EnableAnimeWaifuSilentAdapter\":\"True\",\"EnableNecrobinderPortraitsAdapter\":\"False\",\"EnableSpirePokerOptimization\":\"True\"}");
+                File.WriteAllBytes(history, previousVersionBackup);
+                File.WriteAllBytes(cfg, beforeUpgrade);
+                string note;
+                Assert(PerfModConfig.MigrateBeta5UserConfigFile(cfg, sub, out note), "Upgrade creates a separate beta.7 restore point: " + note);
+                Assert(note.Contains(Path.GetFileName(currentBackup)) && File.ReadAllBytes(currentBackup).SequenceEqual(beforeUpgrade),
+                    "Backup name is logged and the restore point preserves exact beta.6 bytes");
+                Assert(File.ReadAllBytes(history).SequenceEqual(previousVersionBackup), "Historical backup stays byte-identical");
+
+                File.Copy(currentBackup, cfg, true);
+                var restored = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cfg));
+                Assert(restored["EnableAnimeWaifuSilentAdapter"] == "False" && restored["EnableSpirePokerOptimization"] == "False",
+                    "Downgrade restore preserves the explicit old guard and current master preferences");
+                Assert(PerfModConfig.MigrateBeta5UserConfigFile(cfg, sub, out note) && !File.Exists(nextBackup),
+                    "Re-upgrading identical input reuses its exact backup");
+
+                File.WriteAllBytes(cfg, afterDowngradeEdit);
+                Assert(PerfModConfig.MigrateBeta5UserConfigFile(cfg, sub, out note) && note.Contains(Path.GetFileName(nextBackup)),
+                    "A changed config after downgrade gets a new rollback snapshot");
+                Assert(File.ReadAllBytes(currentBackup).SequenceEqual(beforeUpgrade) &&
+                       File.ReadAllBytes(nextBackup).SequenceEqual(afterDowngradeEdit) &&
+                       File.ReadAllBytes(history).SequenceEqual(previousVersionBackup),
+                    "Each rollback snapshot contains the corresponding bytes");
+                Assert(!PerfModConfig.MigrateBeta5UserConfigFile(cfg, sub, out note) && note == "NoRetiredKeys",
+                    "Opening a clean config leaves all snapshots alone");
+
+                string mixed = "{\"EnableAnimeWaifuSilentAdapter\":\"False\",\"EnableCardModelPileFastPath\":\"True\",\"EnableSpirePokerFxWarmup\":\"False\",\"EnableSpirePokerAdapter\":\"True\"}";
+                string preserved = "{\"EnableSpirePokerSilhouetteMaskFastPath\":\"True\"}";
+                VerifyBeta7WriteFailure(dir, "sidecar-lock", mixed, preserved, lockSidecar: true);
+                VerifyBeta7WriteFailure(dir, "main-lock", mixed, preserved, lockSidecar: false);
+                VerifyBeta7WriteFailure(dir, "main-lock-missing-sidecar", mixed, null, lockSidecar: false);
+
+                cfg = Path.Combine(dir, "corrupt-sidecar.cfg");
+                sub = PerfModConfig.GetBeta5SubPrefsPath(cfg);
+                const string corruptJson = "{ incomplete";
+                File.WriteAllText(cfg, mixed, new UTF8Encoding(false));
+                File.WriteAllText(sub, corruptJson, new UTF8Encoding(false));
+                AssertBlockedRegistration(cfg, "CorruptSubPrefs:");
+                Assert(File.ReadAllText(cfg) == mixed && File.ReadAllText(sub) == corruptJson,
+                    "Corrupt sidecar is preserved and no legacy keys are removed");
+
+                cfg = Path.Combine(dir, "corrupt-main.cfg");
+                File.WriteAllText(cfg, corruptJson, new UTF8Encoding(false));
+                File.WriteAllBytes(cfg + ".bak", previousVersionBackup);
+                File.WriteAllBytes(cfg + ".pre-beta5.bak", previousVersionBackup);
+                AssertBlockedRegistration(cfg, "CorruptJson:");
+                Assert(File.ReadAllText(cfg) == corruptJson &&
+                       File.ReadAllBytes(cfg + ".bak").SequenceEqual(previousVersionBackup) &&
+                       File.ReadAllBytes(cfg + ".pre-beta5.bak").SequenceEqual(previousVersionBackup),
+                    "Corrupt main config survives even with valid historical backups");
+
+                cfg = Path.Combine(dir, "backup-mismatch.cfg");
+                File.WriteAllBytes(cfg, beforeUpgrade);
+                Assert(!PerfModConfig.MigrateBeta5UserConfigFile(cfg, null, delegate(string source, string backup) {
+                           File.WriteAllBytes(backup, new byte[beforeUpgrade.Length]);
+                           return true;
+                       }, out note) && note == "BackupFailed:BackupVerifyMismatch" &&
+                       File.ReadAllBytes(cfg).SequenceEqual(beforeUpgrade),
+                    "A same-length but different versioned backup blocks writes");
+            } finally {
+                PerfModConfig.ResetStaticDefaultsForTest();
+                CompatConfig.ResetDefaults();
+                Directory.Delete(dir, true);
+            }
+        }
+
+        private static void VerifyBeta7WriteFailure(string dir, string name, string config, string sidecar, bool lockSidecar) {
+            string cfg = Path.Combine(dir, name + ".cfg");
+            string sub = PerfModConfig.GetBeta5SubPrefsPath(cfg);
+            File.WriteAllText(cfg, config, new UTF8Encoding(false));
+            if (sidecar != null) File.WriteAllText(sub, sidecar, new UTF8Encoding(false));
+            string note;
+            using (FileStream locked = new FileStream(lockSidecar ? sub : cfg, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read)) {
+                note = AssertBlockedRegistration(cfg, lockSidecar ? "SubPrefsWriteFailed:" : "ConfigWriteFailed:");
+            }
+            if (!lockSidecar) {
+                Assert(note.EndsWith(":SubPrefsRestored", StringComparison.Ordinal), "Main replacement failure restores the sidecar: " + note);
+            }
+            Assert(File.ReadAllText(cfg) == config &&
+                   (sidecar == null ? !File.Exists(sub) : File.ReadAllText(sub) == sidecar),
+                "Failed write preserves both original files: " + name);
+            Assert(PerfModConfig.RegisterAndSyncCore(cfg, null, delegate { }, null, null, out note),
+                "Retry after releasing the lock succeeds: " + note);
+            var migrated = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cfg));
+            Assert(migrated["EnableSpirePokerOptimization"] == "False" && migrated.Count == 1,
+                "Successful retry commits legacy conversion and both key retirements together");
+            Assert(File.ReadAllText(cfg + ".pre-beta7.bak") == config,
+                "Mixed migration backup captures the exact input before legacy conversion");
+            Assert(!Directory.GetFiles(dir, "*.migration-*.tmp").Any(), "Failed and retried migrations clean their staging files");
+        }
+
+        private static string AssertBlockedRegistration(string cfg, string expectedNote) {
+            int registerCalls = 0;
+            string note;
+            bool registered = PerfModConfig.RegisterAndSyncCore(cfg, null, delegate { registerCalls++; }, null, null, out note);
+            Assert(!registered && registerCalls == 0 && note.StartsWith(expectedNote, StringComparison.Ordinal),
+                "Failed migration blocks BaseLib registration: " + note);
+            return note;
+        }
+
         private static void TestAsyncLogBodyMorphologyAndExternalPatchGuards() {
             MethodInfo mValid = typeof(SyntheticLog).GetMethod("WriteValid", BindingFlags.Public | BindingFlags.Static);
             string reason;
@@ -646,8 +762,8 @@ namespace Sts2PerfCompatFix.Tests {
 
             List<CodeInstruction> synInsns1 = PatchProcessor.GetOriginalInstructions(mValid);
             List<CodeInstruction> synInsns2 = PatchProcessor.GetOriginalInstructions(mValid);
-            string synFp1 = SpirePokerAsyncLogAdapter.ComputeCanonicalIlFingerprint(synInsns1, typeof(SyntheticLog));
-            string synFp2 = SpirePokerAsyncLogAdapter.ComputeCanonicalIlFingerprint(synInsns2, typeof(SyntheticLog));
+            string synFp1 = IlGuardHelper.ComputeCanonicalIlFingerprint(synInsns1, typeof(SyntheticLog));
+            string synFp2 = IlGuardHelper.ComputeCanonicalIlFingerprint(synInsns2, typeof(SyntheticLog));
             Assert(!string.IsNullOrEmpty(synFp1) && synFp1 == synFp2,
                 "ComputeCanonicalIlFingerprint is deterministic across calls");
 
@@ -666,7 +782,7 @@ namespace Sts2PerfCompatFix.Tests {
                     synFlipped++;
                 }
             }
-            Assert(synFlipped == 1 && SpirePokerAsyncLogAdapter.ComputeCanonicalIlFingerprint(synMut, typeof(SyntheticLog)) != synFp1,
+            Assert(synFlipped == 1 && IlGuardHelper.ComputeCanonicalIlFingerprint(synMut, typeof(SyntheticLog)) != synFp1,
                 "Flipping File.Move overwrite ldc.i4.1 -> ldc.i4.0 changes canonical IL fingerprint");
 
             MethodInfo mExtraCall = typeof(SyntheticLog).GetMethod("WriteExtraCall", BindingFlags.Public | BindingFlags.Static);
@@ -756,15 +872,11 @@ namespace Sts2PerfCompatFix.Tests {
                 SpirePokerSilhouetteMaskAdapter.ResetForTests();
                 CombatStateHookCapacityAdapter.ResetForTest();
                 CombatStatePlayersSnapshotAdapter.ResetForTests();
-                ControllerInputsCacheAdapter.ResetForTests();
-                CardModelPileFastPathAdapter.ResetForTests();
                 CombatModSubscribersAdapter.ResetForTests();
 
-                // With defaults: all 7 consolidated sub-adapters are enabled (NotInstalled pre-install)
+                // With defaults: remaining consolidated sub-adapters are enabled (NotInstalled pre-install)
                 Assert(SpirePokerSilhouetteMaskAdapter.GetStatsSnapshot().StatusTag == "NotInstalled",
                     "Default-ON Silhouette status reports NotInstalled before install");
-                Assert(CardModelPileFastPathAdapter.GetStatsSnapshot().StatusTag == "NotInstalled",
-                    "Default-ON C1 status reports NotInstalled before install");
                 Assert(CombatModSubscribersAdapter.GetStatsSnapshot().FusedStatusTag == "NotInstalled",
                     "Default-ON C3 status reports NotInstalled before install");
 
@@ -778,11 +890,10 @@ namespace Sts2PerfCompatFix.Tests {
                     false, false, false, false, false, false
                 );
                 Assert(SpirePokerSilhouetteMaskAdapter.GetStatsSnapshot().StatusTag == "Disabled(SubDefaultOff)" &&
-                       CardModelPileFastPathAdapter.GetStatsSnapshot().StatusTag == "Disabled(SubDefaultOff)" &&
                        CombatModSubscribersAdapter.GetStatsSnapshot().FusedStatusTag == "Disabled(SubDefaultOff)",
                     "Legacy sub-default OFF still reports Disabled(SubDefaultOff) when masters are ON");
 
-                // Master OFF switches reasons to Disabled(MasterOff) and summary ALWAYS includes all 7 entries
+                // Master OFF switches reasons to Disabled(MasterOff) and summary reports the remaining entries
                 CompatConfig.ApplyBeta5UiValues(
                     "DiagReasonCheck",
                     true, true, true, false /* combatMasterOff */, true,
@@ -794,10 +905,6 @@ namespace Sts2PerfCompatFix.Tests {
                     "HookCap reports Disabled(MasterOff)");
                 Assert(CombatStatePlayersSnapshotAdapter.GetStatsSnapshot().StatusTag == "Disabled(MasterOff)",
                     "PlayersSnap reports Disabled(MasterOff)");
-                Assert(ControllerInputsCacheAdapter.GetStatsSnapshot().StatusTag == "Disabled(MasterOff)",
-                    "CtrlCache reports Disabled(MasterOff)");
-                Assert(CardModelPileFastPathAdapter.GetStatsSnapshot().StatusTag == "Disabled(MasterOff)",
-                    "CardPileFast reports Disabled(MasterOff)");
                 Assert(CombatModSubscribersAdapter.GetStatsSnapshot().FusedStatusTag == "Disabled(MasterOff)",
                     "CombatModSubs reports Disabled(MasterOff)");
                 Assert(SpirePokerAsyncLogAdapter.GetStatsSnapshot().StatusTag == "Disabled(MasterOff)",
@@ -819,7 +926,6 @@ namespace Sts2PerfCompatFix.Tests {
                 );
                 Assert(SpirePokerAsyncLogAdapter.GetStatsSnapshot().StatusTag == "Disabled(EnvOverrideOff)" &&
                        SpirePokerSilhouetteMaskAdapter.GetStatsSnapshot().StatusTag == "Disabled(EnvOverrideOff)" &&
-                       CardModelPileFastPathAdapter.GetStatsSnapshot().StatusTag == "Disabled(EnvOverrideOff)" &&
                        CombatModSubscribersAdapter.GetStatsSnapshot().FusedStatusTag == "Disabled(EnvOverrideOff)",
                     "Env=0 reports Disabled(EnvOverrideOff) for each sub-item");
             } finally {
@@ -832,8 +938,6 @@ namespace Sts2PerfCompatFix.Tests {
                 SpirePokerSilhouetteMaskAdapter.ResetForTests();
                 CombatStateHookCapacityAdapter.ResetForTest();
                 CombatStatePlayersSnapshotAdapter.ResetForTests();
-                ControllerInputsCacheAdapter.ResetForTests();
-                CardModelPileFastPathAdapter.ResetForTests();
                 CombatModSubscribersAdapter.ResetForTests();
             }
         }

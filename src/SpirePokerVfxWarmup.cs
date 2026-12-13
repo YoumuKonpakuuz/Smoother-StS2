@@ -273,6 +273,7 @@ namespace Sts2PerfCompatFix {
             if (!MainThreadFrameClock.IsReadyOnCurrentThread) return;
 
             bool canWarm = ActivityTracker.IsSafeToWarm(IsIdleMainMenuSafe());
+            if (!canWarm && _engine.OwnedPendingCount == 0 && !_engine.AbortRequested) return;
             bool pauseNewWork = !canWarm;
             bool haltedNow = _engine.StepFrame(_host, pauseNewWork);
             if (haltedNow) {
@@ -300,16 +301,18 @@ namespace Sts2PerfCompatFix {
             }
         }
 
-        private static bool IsIdleMainMenuSafe() {
+        internal static bool IsIdleMainMenuSafe() {
             if (WarmupActivityGate.CombatSetupDepth > 0) return false;
-            if (IsCombatRoomActiveSafe()) return false;
             try {
+                // Most frames are in a run. Rule those out before reflection or native calls.
+                RunManager run = RunManager.Instance;
+                if (run != null && (run.IsInProgress || run.IsChangingRooms)) return false;
+                if (IsCombatRoomActiveSafe()) return false;
                 NGame g = NGame.Instance;
                 if (g == null || !GodotObject.IsInstanceValid(g)) return false;
                 if (g.GameStartupComplete == null || !g.GameStartupComplete.IsCompleted) return false;
                 if (g.CurrentRunNode != null) return false;
                 if (g.MainMenu == null || !GodotObject.IsInstanceValid(g.MainMenu) || !g.MainMenu.IsInsideTree()) return false;
-                if (RunManager.Instance != null && (RunManager.Instance.IsInProgress || RunManager.Instance.IsChangingRooms)) return false;
                 if (CombatManager.Instance != null && (CombatManager.Instance.IsInProgress || CombatManager.Instance.IsStarting)) return false;
                 return true;
             } catch {

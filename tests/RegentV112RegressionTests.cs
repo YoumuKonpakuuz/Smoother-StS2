@@ -1038,17 +1038,9 @@ namespace Sts2PerfCompatFix.Tests {
                 PatchRegistry regWait = new PatchRegistry(hWait);
                 RegentTextAndTinyCardAdapter.TryInstallInternal(
                     testAsm, regWait, ns,
-                    typeof(FakeRegentV112Ns.FakeNCard),
-                    typeof(FakeRegentV112Ns.FakeTinyCard),
-                    typeof(FakeRegentV112Ns.FakeCardModel),
-                    typeof(FakeRegentV112Ns.FakeCardPoolModel),
-                    typeof(CardRarity),
-                    null
+                    typeof(FakeRegentV112Ns.FakeNCard)
                 );
-                Assert(RegentTextAndTinyCardAdapter.GetTextStatsSnapshot().Installed &&
-                       !RegentTextAndTinyCardAdapter.GetTinyCardStatsSnapshot().SpoofInstalled &&
-                       RegentTextAndTinyCardAdapter.GetTinyCardStatsSnapshot().SpoofStatusTag == "WaitingForInit",
-                    "TextScope installs independently while TinyCard/Spoof waits for FrameReplacementRegistry._loaded");
+                Assert(RegentTextAndTinyCardAdapter.GetTextStatsSnapshot().Installed, "Text scope does not depend on frame registry initialization");
             } finally {
                 hWait.UnpatchAll(hWait.Id);
                 RegentTextAndTinyCardAdapter.ResetForTests();
@@ -1083,20 +1075,10 @@ namespace Sts2PerfCompatFix.Tests {
                 PatchRegistry reg = new PatchRegistry(hPerf);
                 bool any = RegentTextAndTinyCardAdapter.TryInstallInternal(
                     testAsm, reg, ns,
-                    typeof(FakeRegentV112Ns.FakeNCard),
-                    tTiny,
-                    tModel,
-                    typeof(FakeRegentV112Ns.FakeCardPoolModel),
-                    typeof(CardRarity),
-                    null
+                    typeof(FakeRegentV112Ns.FakeNCard)
                 );
                 RegentTextScopeStats ts = RegentTextAndTinyCardAdapter.GetTextStatsSnapshot();
-                RegentTinyCardScopeStats tcs = RegentTextAndTinyCardAdapter.GetTinyCardStatsSnapshot();
-                Assert(any && ts.Installed &&
-                       !tcs.SpoofInstalled && tcs.SpoofStatusTag == "Skipped(PreInlined)" &&
-                       !tcs.BannerInstalled && tcs.BannerStatusTag == "Skipped(NoModelParam)" &&
-                       tcs.AncientCardCount == 3,
-                    "TextScope active while pre-inlined Spoof (Skipped(PreInlined)) and model-less TinyCard (Skipped(NoModelParam)) conservatively preserved (ancient=" + tcs.AncientCardCount + ")");
+                Assert(any && ts.Installed, "Regent text scope installed");
 
                 // 2a. TextScope: unmatched no-op skips Apply + ClearAll (0 States created) with 0 B allocation!
                 FakeRegentV112Ns.FakeNCard txtCard = new FakeRegentV112Ns.FakeNCard { InstanceId = 70UL };
@@ -1166,17 +1148,10 @@ namespace Sts2PerfCompatFix.Tests {
                 PatchRegistry regDis = new PatchRegistry(hDis);
                 RegentTextAndTinyCardAdapter.TryInstallInternal(
                     testAsm, regDis, ns,
-                    typeof(FakeRegentV112Ns.FakeNCard),
-                    typeof(FakeRegentV112Ns.FakeTinyCard),
-                    typeof(FakeRegentV112Ns.FakeCardModel),
-                    typeof(FakeRegentV112Ns.FakeCardPoolModel),
-                    typeof(CardRarity),
-                    null
+                    typeof(FakeRegentV112Ns.FakeNCard)
                 );
                 RegentTextScopeStats tsDis = RegentTextAndTinyCardAdapter.GetTextStatsSnapshot();
-                RegentTinyCardScopeStats tcsDis = RegentTextAndTinyCardAdapter.GetTinyCardStatsSnapshot();
-                Assert(tsDis.Installed && tcsDis.SpoofStatusTag == "Disabled" && tcsDis.BannerStatusTag == "Disabled",
-                    "TinyCard disabled state isolates cleanly without affecting TextScope");
+                Assert(tsDis.Installed, "Text scope remains independent");
             } finally {
                 hDis.UnpatchAll(hDis.Id);
                 RegentTextAndTinyCardAdapter.ResetForTests();
@@ -1186,8 +1161,8 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestRealLiveRegentAndTinyCardDlls() {
-            string regentDll = Program.ResolveWorkshopModDll("RegentV112_LiveDll", @"3747626664\RegentCardsAnimeRework.dll");
-            if (string.IsNullOrEmpty(regentDll)) {
+            string regentDll = Program.ResolveWorkshopModDll("Regent.TinyCard", @"3747626664\RegentCardsAnimeRework.dll");
+            if (!File.Exists(regentDll)) {
                 return;
             }
             Assembly regAsm = Assembly.LoadFrom(regentDll);

@@ -278,6 +278,16 @@ namespace Sts2PerfCompatFix {
             get { return _runGeneration; }
         }
 
+        // Holding an already-loaded resource does not require polling. Disabled scopes
+        // still release references via HasScopePendingCleanupWork before this check.
+        internal bool NeedsPump {
+            get {
+                return _pendingQueue.Count != 0 || _backgroundQueue.Count != 0 ||
+                    _ownedInFlight.Count != 0 || _drainingRequests.Count != 0 ||
+                    _readyCombatToClaim.Count != 0 || _readyRunToClaim.Count != 0;
+            }
+        }
+
         public bool HasPendingCleanupWork {
             get {
                 return HasScopePendingCleanupWork(PreloadRetentionScope.Combat)
@@ -1254,6 +1264,8 @@ namespace Sts2PerfCompatFix {
                 }
                 return;
             }
+
+            if (!_coordinator.NeedsPump) return;
 
             // Stagger new preload submissions while SpirePoker startup warmup has pending requests OR
             // (when RunExternalPortraitWarmup is active) while non-diagnostic WarmupActivityGate reports busy preload/save/combat setup.

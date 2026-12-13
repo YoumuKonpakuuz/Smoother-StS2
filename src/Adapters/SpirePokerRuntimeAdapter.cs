@@ -12,13 +12,17 @@ using Label = System.Reflection.Emit.Label;
 
 namespace Sts2PerfCompatFix {
     internal static class SpirePokerRuntimeAdapter {
-        // These edits depend on private async and closure IL verified on v1.18.5-v1.18.6 builds.
-        internal static readonly Guid SupportedModule = new Guid("8f0fa8ea-a6f6-44d2-9352-2553e1a72561");
-        internal static readonly Guid SupportedModuleV1186 = new Guid("bb82a3dc-ab08-43b3-8479-9d3ea3bfe85f");
-
-        internal static bool IsSupportedModule(Guid moduleVersionId) {
-            return moduleVersionId == SupportedModule || moduleVersionId == SupportedModuleV1186;
-        }
+        private static readonly Dictionary<string, string> TargetBodies = new Dictionary<string, string>(StringComparer.Ordinal) {
+            { "MoveNext", "E07AA023E08D807C66451C134CDA9CCB4300F163A274E4F5A196736342FC1986" },
+            { "OnNodeRemoved", "8F2E878F96ABCC8E9AD9769DC20D8FCF93B36CB0F492EDB9A19AB656E2F26388" },
+            { "Attach", "55A70BC1B03AA7828808F47EBA32E35067646CF3DEEB541C99BADA4E215FA2F5" },
+            { "AfterReload", "926F72258798D9B8B771E2FD9FAFAEA07D9DFA09E342D1C093DBED1F5529E6C5" },
+            { "<Attach>b__0", "2C85BD5554B089D4AADFBA09DCA13CF0A4C67320613EC675047155F6E4DD58AB" },
+            { "<Attach>b__1", "3181086B07636E08F9C0B90E0B6E12EE4BCA3EF5B45D474CE7ECDFA2D61FCB24" },
+            { "<Attach>b__2", "815DF2544C6BBB4B42B8243D53257EC758C1BAB1AB0C9528B8DB04C5057568B3" },
+            { "<Attach>b__3", "815DF2544C6BBB4B42B8243D53257EC758C1BAB1AB0C9528B8DB04C5057568B3" },
+            { "Tick", "4A3CC03C5858B46A83D66161D28B6BA39A27DF218805D04BD161FFEADD7FEEFF" },
+        };
 
         private sealed class CardAttachment {
             public Action<CardModel> Handler;
@@ -40,12 +44,6 @@ namespace Sts2PerfCompatFix {
             if (!CompatConfig.EnableSpirePokerAdapter || assembly == null || registry == null ||
                 registry.CheckRestartRequiredForModReload("SpirePoker", assembly)) return;
 
-            string key = PatchRegistry.BuildModuleKey("SpirePoker.Runtime", assembly);
-            if (!IsSupportedModule(assembly.ManifestModule.ModuleVersionId)) {
-                registry.Record(key, "SpirePoker.Runtime[v1.18.5-v1.18.6]", HookInstallStatus.Unsupported, "Unverified SpirePoker build");
-                return;
-            }
-
             InstallImpactWait(assembly, registry);
             InstallCardFrames(assembly, registry);
             InstallSynergyGlow(assembly, registry);
@@ -59,7 +57,7 @@ namespace Sts2PerfCompatFix {
             AsyncStateMachineAttribute state = wait == null ? null : wait.GetCustomAttribute<AsyncStateMachineAttribute>();
             MethodInfo moveNext = state == null ? null : state.StateMachineType.GetMethod("MoveNext", InstanceMethod);
             if (moveNext == null || !CanPatch(moveNext, false)) {
-                registry.Record(key, "WaitForImpact.MoveNext", HookInstallStatus.Unsupported, "State machine unavailable or another transpiler is installed");
+                registry.Record(key, "WaitForImpact.MoveNext", HookInstallStatus.Unsupported, "State machine changed or conflicting transpiler");
                 return;
             }
 
@@ -102,7 +100,7 @@ namespace Sts2PerfCompatFix {
             MethodInfo attach = frames == null ? null : frames.GetMethod("Attach", StaticMethod);
             MethodInfo remove = frames == null ? null : frames.GetMethod("OnNodeRemoved", StaticMethod);
             MethodInfo reload = frames == null ? null : frames.GetMethod("AfterReload", StaticMethod);
-            if (closure == null || remove == null || !CanPatch(attach, false) || !CanPatch(reload, false)) {
+            if (closure == null || !CanPatch(remove, false) || !CanPatch(attach, false) || !CanPatch(reload, false)) {
                 registry.Record(key, "CardFrames.Attach/AfterReload", HookInstallStatus.Unsupported, "Card frame layout changed or another transpiler is installed");
                 return;
             }
@@ -225,7 +223,7 @@ namespace Sts2PerfCompatFix {
             Type type = assembly.GetType("SpirePoker.Ui.SynergyButton", false);
             MethodInfo tick = type == null ? null : type.GetMethod("Tick", StaticMethod);
             if (!CanPatch(tick, true)) {
-                registry.Record(key, "SynergyButton.Tick", HookInstallStatus.Unsupported, "Unknown competing transpiler");
+                registry.Record(key, "SynergyButton.Tick", HookInstallStatus.Unsupported, "Tick changed or conflicting transpiler");
                 return;
             }
             registry.InstallAdapter(key, delegate(List<AppliedHarmonyPatch> applied) {
@@ -292,6 +290,8 @@ namespace Sts2PerfCompatFix {
 
         private static bool CanPatch(MethodBase method, bool allowLiteralCache) {
             if (method == null) return false;
+            string hash;
+            if (!TargetBodies.TryGetValue(method.Name, out hash) || !IlGuardHelper.MatchesBody(method, hash)) return false;
             Patches info = Harmony.GetPatchInfo(method);
             if (info == null) return true;
             foreach (Patch patch in info.Transpilers) {

@@ -545,6 +545,7 @@ namespace Sts2PerfCompatFix {
         }
 
         public static void TryRunNativeSelfTestOnceOnMainThread() {
+            if (Volatile.Read(ref _nativeSelfTestRan) != 0) return;
             if (!CompatConfig.EnableBasicDiagnostics
                 || !CompatConfig.EnableGodotStringNameAsciiFastPath
                 || !_installed) {

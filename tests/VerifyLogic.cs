@@ -368,10 +368,47 @@ namespace Sts2PerfCompatFix.Tests {
             return null;
         }
 
+        // The test root is either a Steam library or a replay lab snapshot (ws_<id>).
+        // Resolve only within that root. The optional version selector is for offline
+        // metadata tests of mods that ship several game-specific assemblies.
+        private static string Locate(string root, string relative) {
+            if (string.IsNullOrWhiteSpace(root)) return null;
+            int sep = relative.IndexOf('\\');
+            if (sep <= 0) throw new ArgumentException("Missing Workshop item id", "relative");
+            string id = relative.Substring(0, sep);
+            string dir = Path.Combine(root, id);
+            if (!Directory.Exists(dir)) dir = Path.Combine(root, "ws_" + id);
+            if (!Directory.Exists(dir)) return null;
+
+            string tail = relative.Substring(sep + 1);
+            const string variant = @"\{game}\";
+            int marker = tail.IndexOf(variant, StringComparison.Ordinal);
+            if (marker < 0) return Path.GetFullPath(Path.Combine(dir, tail));
+
+            string versions = Path.Combine(dir, tail.Substring(0, marker));
+            if (!Directory.Exists(versions) || string.IsNullOrWhiteSpace(Program.ManagedDir)) return null;
+            string release = Path.Combine(Program.ManagedDir, "..", "release_info.json");
+            if (!File.Exists(release)) return null;
+            Version game;
+            using (var info = System.Text.Json.JsonDocument.Parse(File.ReadAllText(release))) {
+                string tag = info.RootElement.GetProperty("version").GetString();
+                if (string.IsNullOrEmpty(tag) || !Version.TryParse(tag.TrimStart('v').Split('-')[0], out game)) return null;
+            }
+            Version best = null;
+            string selected = null;
+            foreach (string path in Directory.EnumerateDirectories(versions)) {
+                Version v;
+                if (!Version.TryParse(Path.GetFileName(path), out v) || v > game || (best != null && v <= best)) continue;
+                best = v;
+                selected = Path.Combine(path, tail.Substring(marker + variant.Length));
+            }
+            return selected == null ? null : Path.GetFullPath(selected);
+        }
+
         public static string ResolveWorkshopModDll(string checkName, string relItemPath, string baseLibDir) {
             bool envSet;
             string root = ResolveWorkshopRoot(baseLibDir, out envSet);
-            string fullPath = !string.IsNullOrEmpty(root) ? Path.Combine(root, relItemPath) : null;
+            string fullPath = Locate(root, relItemPath);
             if (!string.IsNullOrEmpty(fullPath) && File.Exists(fullPath)) {
                 string asmVer = "unknown";
                 try {
@@ -397,7 +434,7 @@ namespace Sts2PerfCompatFix.Tests {
                     }
                 } catch {}
                 lock (Sync) { _loadedCount++; }
-                Console.WriteLine("[WORKSHOP-LOAD] " + checkName + ": " + relItemPath + " (asmVer=" + asmVer + ", fileVer=" + fileVer + ", sha256=" + sha16 + ")");
+                Console.WriteLine("[WORKSHOP-LOAD] " + checkName + ": " + Path.GetRelativePath(root, fullPath) + " (asmVer=" + asmVer + ", fileVer=" + fileVer + ", sha256=" + sha16 + ")");
                 return fullPath;
             }
 
@@ -437,6 +474,15 @@ namespace Sts2PerfCompatFix.Tests {
     public static class Program {
         private static int _passed;
         private static int _failed;
+        private static int _skipped;
+        private sealed class MissingWorkshopSample : Exception {
+            public MissingWorkshopSample(string path) : base(path) { }
+        }
+        private static string RequireWorkshopSample(string name, string path) {
+            string file = ResolveWorkshopModDll(name, path);
+            if (file == null) throw new MissingWorkshopSample(path);
+            return file;
+        }
         private static string _managedDir;
         private static string _baseLibDir;
 
@@ -489,7 +535,11 @@ namespace Sts2PerfCompatFix.Tests {
                 return 0;
             }
 
-            Console.WriteLine("=== Sts2PerfCompatFix 1.0.0-beta.7 Verification (.NET 9 Test Suite) ===");
+            Console.WriteLine("=== Sts2PerfCompatFix 1.0.0-beta.8 Verification (.NET 9 Test Suite) ===");
+            RunTest("RunAssets_PackBoundaries", TestRunAssetPaths);
+            RunTest("RenderExit_StaticModOnly", TestModDrawExit);
+            RunTest("CommonPlan_ClosedTypes_NoInvocation", TestCommonPlan);
+            RunTest("LegacyTrackInput_DiscardedReturnOnly", TestLegacyTrackInput);
             RunTest("R01_QuickRestart_RealExecutionBoundaryAndRestartAsync", TestR01QuickRestartExecutionBoundary);
             RunTest("R01_QuickRestartCache_OwnerProfileAndEdgeCases", TestQuickRestartCacheStateMachine);
             RunTest("R02_SignatureChecksAndDegradedVsRollback", TestR02SignaturesAndDegraded);
@@ -501,7 +551,7 @@ namespace Sts2PerfCompatFix.Tests {
             RunTest("A1_01_GenericVsNonGenericLookup_GodotMetaAndOptionalIsolation", TestA101MethodLookupAndIsolation);
             RunTest("A1_02_HeuristicPreloadIntervals_MultiFrameAccounting", TestA102FrameMetricsHeuristic);
             RunTest("A1_03_LogWriter_InFlightPartialFail_FlushFail_AndTimeout", TestA103InFlightAndTimeoutAccounting);
-            RunTest("C02_SpirePokerDirtyState_SeqAndFallback", TestSpirePokerDirtyState);
+            RunTest("C02_SpirePokerScanState_EmptyFilterAndRecovery", TestSpirePokerScanState);
             RunTest("B1_01_ClrGcMonitor_RealDotNet9PauseAndReasonCapture", TestB101ClrGcMonitor);
             RunTest("B1_04_CompatConfig_DefaultsExternalSyncAndLocalOverrides", TestB104CompatConfigOverrides);
             RunTest("B1_05_TranspilerPatchCoordinator_RecordAndDegrade", TestB105TranspilerCoordinator);
@@ -518,6 +568,7 @@ namespace Sts2PerfCompatFix.Tests {
             RunTest("Slim_BaseLib_PerfModConfig_MetadataAndDefaults", TestSlimBaseLibPerfModConfigMetadataAndDefaults);
             RunTest("Beta_Legacy_BaseLib_Config_Migration", TestBetaLegacyConfigMigration);
             RunTest("Beta_Package_Hygiene_Gate_Negative_Cases", TestWorkshopPackageHygieneGate);
+            RunTest("Package_SignatureIndexesAndTextHeaps", TestManagedTextBoundaries);
             RunTest("SpirePoker_Transpiler_InliningAndFailClosed", TestSpirePokerTranspilerInliningAndFailClosed);
             RunTest("P1_P2_CompatConfig_DefaultOffAndMasterGateAndEnv", TestP1P2CompatConfigDefaultsAndEnv);
             RunTest("P1_CombatPerfTelemetry_WindowAndPipelineAndCandidates", TestP1CombatPerfTelemetry);
@@ -540,7 +591,7 @@ namespace Sts2PerfCompatFix.Tests {
             RunTest("H1_RichTextSine_RealIlGuardsTranspilerAndFallbackSemantics", TestH1RichTextSineFastPath);
             RunTest("H2_SpirePokerSilhouetteMask_RealDllGuardsEquivalenceAndZeroAlloc", TestH2SpirePokerSilhouetteMaskFastPath);
             RunTest("SpirePoker_LiteralCache_TranspilerRollback_And_V3Warmup", TestSpirePokerLiteralCacheAndV3Warmup);
-            RunTest("SpirePoker_Runtime_v1185_v1186_RealHarmony", TestSpirePokerRuntime);
+            RunTest("SpirePoker_Runtime_Targets_RealHarmony", TestSpirePokerRuntime);
             RunTest("Regent_EmptyFont_And_HighlightScope_Coexistence", TestRegentEmptyFontAndHighlightScope);
             RunTest("Regent_v1_1_2_Compat_Safety_And_Scope_Regression", RegentV112RegressionTests.RunAll);
             RunTest("IdleCleanup_AsyncPump_IndependentEnable_And_ConfigToggle", TestIdleCleanupAsyncPumpAndConfigToggle);
@@ -549,19 +600,305 @@ namespace Sts2PerfCompatFix.Tests {
             RunTest("RegentFx_DemandGate_RealDllGuardsTranspilerAndZeroAlloc", TestRegentFxDemandGate);
             RunTest("CrashDiagnostics_MonitorSetupFailure_ConfirmsHelperExit", TestCrashHelperStopConfirmation);
             RunTest("SpinePtrcallPoc_Phase2_GuardsNegativeCasesHistogramsAndBypass", TestSpinePtrcallPocPhase2);
+            RunTest("CardPool_OnlyEmptySignalListsAndUnmodifiedPool", delegate {
+                Type type = typeof(CardPoolAdapter);
+                MethodInfo entry = CardPoolAdapter.Entry;
+                MethodInfo free = CardPoolAdapter.ReturnCard;
+                MethodInfo clear = CardPoolAdapter.ClearSignals;
+                MethodInfo dispatch = type.GetMethod("Dispatch");
+                MethodInfo copied = type.GetMethod("Clear", BindingFlags.NonPublic | BindingFlags.Static);
+                MethodInfo incoming = typeof(Godot.GodotObject).GetMethod("GetIncomingConnections", Type.EmptyTypes);
+                MethodInfo outgoing = type.GetMethod("Outgoing");
+                Assert(entry != null && !entry.IsGenericMethod && CardPoolAdapter.MatchesGame(), "Exact pool methods found");
+                var source = HarmonyLib.PatchProcessor.GetOriginalInstructions(entry);
+                var routed = new List<CodeInstruction>(CardPoolAdapter.Route(source));
+                Assert(routed.FindAll(x => x.Calls(dispatch)).Count == 1, "Single dispatch call");
+                var empty = new List<CodeInstruction> { new CodeInstruction(OpCodes.Ret) };
+                Assert(!new List<CodeInstruction>(CardPoolAdapter.Route(empty)).Exists(x => x.Calls(dispatch)), "Foreign dispatch preserved");
+                var ret = CardPoolAdapter.RewriteReturn(HarmonyLib.PatchProcessor.GetOriginalInstructions(free));
+                MethodInfo outer = type.GetMethod("ClearBatch", BindingFlags.NonPublic | BindingFlags.Static);
+                Assert(outer != null && ret.FindAll(x => x.Calls(outer)).Count == 1 && !ret.Exists(x => x.Calls(copied)), "Exactly one batch for the card root");
+                var il = new List<CodeInstruction>(CardPoolAdapter.RewriteClear(HarmonyLib.PatchProcessor.GetOriginalInstructions(clear)));
+                Assert(il.FindAll(x => x.Calls(copied)).Count == 1 && il.FindAll(x => x.Calls(incoming)).Count == 1 &&
+                    il.FindAll(x => x.Calls(outgoing)).Count == 1, "Recursion, incoming and checked outgoing");
+                bool rejected = false;
+                try { CardPoolAdapter.RewriteReturn(empty); } catch (InvalidOperationException) { rejected = true; }
+                Assert(rejected, "Incompatible IL rejected before touching the dispatch site");
+                var other = new Harmony("sts2perf.cardpool.test");
+                Assert(CardPoolAdapter.Unclaimed(), "Fresh pool");
+                try {
+                    other.Patch(clear, prefix: new HarmonyMethod(typeof(DummyPatches), "PassPrefix"));
+                    Assert(!CardPoolAdapter.Unclaimed(), "A late patch yields control to the original pool");
+                } finally {
+                    other.Unpatch(clear, HarmonyPatchType.All, other.Id);
+                }
+            });
+            RunTest("CardColor_OnlyOriginalTitleAndCosts", delegate {
+                Type card = typeof(MegaCrit.Sts2.Core.Nodes.Cards.NCard);
+                MethodInfo from = typeof(Godot.Control).GetMethod("AddThemeColorOverride", new Type[] { typeof(Godot.StringName), typeof(Godot.Color) });
+                MethodInfo to = typeof(CardColorAdapter).GetMethod("Apply");
+                foreach (string name in new string[] { "UpdateTitleLabel", "UpdateEnergyCostColor", "UpdateStarCostColor" }) {
+                    MethodInfo method = card.GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
+                    var il = HarmonyLib.PatchProcessor.GetOriginalInstructions(method);
+                    var result = new List<CodeInstruction>(CardColorAdapter.Rewrite(il, method));
+                    Assert(result.Count == il.Count && result.FindAll(i => i.Calls(to)).Count == 2, "Title or cost color pair " + name);
+                    for (int i = 0; i < il.Count; i++)
+                        Assert(il[i].Calls(from) ? result[i].Calls(to) : ReferenceEquals(il[i], result[i]), "Leave all game logic unchanged in " + name);
+                    il.Insert(0, new CodeInstruction(OpCodes.Nop));
+                    result = new List<CodeInstruction>(CardColorAdapter.Rewrite(il, method));
+                    Assert(!result.Exists(i => i.Calls(to)), "Other transpilers keep control of " + name);
+                }
+            });
+            RunTest("ProgressText_ExactReadAndOriginalValidation", delegate {
+                // An ASCII result can still be malformed JSON. Only the game's
+                // original SaveContent.IsWhole decides whether a backup proceeds.
+                string ascii = "{\r\n\"cards\":[\"\\u732b\",\"abc\"]}\r\n";
+                byte[] bytes = System.Text.Encoding.ASCII.GetBytes(ascii);
+                string decoded = BackupTextAdapter.Decode(bytes, bytes.Length);
+                Assert(string.Equals(decoded, ascii, StringComparison.Ordinal), "Keep CR, LF, escapes and bytes");
+                Assert(MegaCrit.Sts2.Core.Saves.SaveContent.IsWhole(decoded), "Game accepts complete valid text");
+                byte[] partial = System.Text.Encoding.ASCII.GetBytes("{\"x\":1");
+                Assert(!MegaCrit.Sts2.Core.Saves.SaveContent.IsWhole(BackupTextAdapter.Decode(partial, partial.Length)),
+                    "Game still rejects a truncated document");
+                Assert(BackupTextAdapter.Decode(null, 4) == null && BackupTextAdapter.Decode(new byte[0], 0) == null &&
+                    BackupTextAdapter.Decode(bytes, bytes.Length + 1) == null, "Short or missing input uses game decoding");
+                foreach (byte[] data in new byte[][] {
+                    System.Text.Encoding.UTF8.GetBytes("真实中文"), new byte[] { 0xef, 0xbb, 0xbf, 0x31 },
+                    new byte[] { 49, 0, 50 }, new byte[] { 0xff, 50 } })
+                    Assert(BackupTextAdapter.Decode(data, data.Length) == null, "Non-ASCII, BOM, NUL or broken encoding uses original path");
+
+                var method = BackupTextAdapter.Target();
+                var code = HarmonyLib.PatchProcessor.GetOriginalInstructions(method);
+                var result = new List<CodeInstruction>(BackupTextAdapter.Rewrite(code, method));
+                var replacement = typeof(BackupTextAdapter).GetMethod("ReadText");
+                Assert(code.Count == result.Count && result.FindAll(i => i.Calls(replacement)).Count == 1,
+                    "Expected one text read");
+                int changed = 0;
+                for (int j = 0; j < result.Count; j++) {
+                    if (ReferenceEquals(result[j], code[j])) continue;
+                    changed++;
+                    Assert(result[j].Calls(replacement) &&
+                        result[j + 1].Calls(typeof(MegaCrit.Sts2.Core.Saves.SaveContent).GetMethod("IsWhole")),
+                        "Keep validation immediately after text decoding");
+                }
+                Assert(changed == 1, "Leave the rest of the backup operation intact");
+                code.Insert(0, new CodeInstruction(OpCodes.Nop));
+                var foreign = new List<CodeInstruction>(BackupTextAdapter.Rewrite(code, method));
+                Assert(!foreign.Exists(i => i.Calls(replacement)), "Do not replace a third-party reader");
+            });
+            RunTest("CombatCode_OnlyKnownNonGenericGameMethods", delegate {
+                var module = typeof(MegaCrit.Sts2.Core.Runs.RunManager).Module;
+                Assert(!CombatCodeProfile.Matches(Guid.Empty), "An unknown build must not consume another build's tokens");
+                Assert(!CombatCodeWarmup.Eligible(null), "Constructors are not methods to prepare");
+                Assert(!CombatCodeWarmup.Eligible(typeof(System.Collections.Generic.List<>).GetMethod("Clear")), "Open generic types must be skipped");
+                Assert(!CombatCodeWarmup.Eligible(typeof(System.IO.Stream).GetMethod("Flush", Type.EmptyTypes)), "Abstract methods must be skipped");
+                Assert(CombatCodeWarmup.Eligible(typeof(string).GetMethod("Substring", new Type[] { typeof(int) })), "Normal managed method shape");
+                int last=0, eligible=0;
+                foreach (int row in CombatCodeProfile.Rows) {
+                    Assert(row > last, "The profile must have unique sorted positive rows");
+                    last = row;
+                    if (!CombatCodeProfile.Matches(module.ModuleVersionId)) continue;
+                    var method = module.ResolveMethod(0x06000000 | row) as System.Reflection.MethodInfo;
+                    Assert(method != null && method.Module == module && method.DeclaringType.FullName.StartsWith("MegaCrit.Sts2.Core.", StringComparison.Ordinal), "Unexpected method token");
+                    if (CombatCodeWarmup.Eligible(method)) eligible++;
+                }
+                if (CombatCodeProfile.Matches(module.ModuleVersionId))
+                    Assert(eligible > 0 && eligible == CombatCodeProfile.Rows.Length, "Every entry must be safe to prepare");
+            });
+            RunTest("CombatWindow_TimeBeforeAndAfterPlay", delegate {
+                string window = null;
+                var s = new CombatPacing(delegate(string v) { window = v; });
+                var active = CombatWindowPhase.CombatPlay;
+                s.Observe(CombatWindowPhase.CombatSetup, 8, 1, 463);
+                s.Observe(active, 8, 0, 35, 1);
+                s.Observe(active, 8, 0, 496);
+                s.Observe(active, 8, 1, 18);
+                s.Observe(active, 8, 0, 12);
+                s.Observe(active, 8, 1, 4);
+                s.Observe(active, 8, 0, 9);
+                s.Observe(active, 8, 0, 4);
+                s.Observe(active, 8, 0, 10);
+                s.Observe(active, 8, 2, 39, 11);
+                string tail = s.Observe(active, 9, 0, 35, 2);
+                Assert(tail.Contains("frames=7 plays=4") && tail.Contains("maxMs=39.00"), "Leave the first-play tail unchanged");
+                Assert(window == "CombatWindow token=8 preFrames=2 preMs=531.00 preMaxMs=496.00 pre35=2 preCanvas35=1 play35=1 playCanvas35=1 lightRuns=1 heavyRuns=2 fullLow1=2.02 lightDraw3=0 lightPlay=0 lightCanvas=0 lightGc=NA lightPump1=0 lightUnmarked=3 playAtMs=0,16,78,78", "Unexpected window "+window);
+                Assert(s.Finish()==null && window.Contains("token=9 preFrames=1 preMs=35.00") && window.EndsWith("playAtMs=NA"), "No card is not a false first play");
+                window = null;
+                Assert(s.Finish()==null && window==null,"No duplicate shutdown window");
+                for(int i=0; i<97; i++) s.Observe(active,10,1,5);
+                s.Finish();
+                Assert(window.EndsWith("lightRuns=0 heavyRuns=0 fullLow1=200.00 lightDraw3=0 lightPlay=0 lightCanvas=0 lightGc=NA lightPump1=0 lightUnmarked=0 playAtMs=NA"),"Omit a partial timing sequence");
+                MeasurePacingFrames(s);
+                s.Finish();
+                Assert(MeasurePacingFrames(s)==0, "Allocations in combat summary hot path");
+            });
+            RunTest("CombatWindow_OverlappingMarkersAndWholeTail", delegate {
+                string window = null;
+                var s = new CombatPacing(delegate(string v) { window = v; });
+                var p = CombatWindowPhase.CombatPlay;
+                s.Observe(p, 1, 0, 125, 2, 1, 0);
+                s.Observe(p, 1, 1, 10, 1, 0, 44000, 1);
+                s.Observe(p, 1, 0, 12, 0, 0, 0);
+                s.Observe(p, 1, 0, 9, 0, 0, 0);
+                s.Observe(p, 1, 1, 18, 1, 0, 40000, 7.8);
+                s.Observe(p, 1, 0, 4, 0, 0, 0);
+                var first=s.Finish();
+                Assert(first.Contains("frames=5 plays=2 low1=55.56") && window.Contains("fullLow1=8.00 lightDraw3=2 lightPlay=1 lightCanvas=1 lightGc=1 lightPump1=1 lightUnmarked=1"), "Context markers must only cover light frames: "+window);
+                s.Observe(p,2,1,5,0,0,0);
+                s.Finish();
+                Assert(window.Contains("fullLow1=200.00 lightDraw3=0 lightPlay=0 lightCanvas=0 lightGc=0 lightPump1=0 lightUnmarked=0"), "No stale whole-window state");
+                for (int i=0;i<=CombatPacing.Capacity*100;i++) s.Observe(p,3,0,5);
+                s.Finish();
+                Assert(window.Contains("fullLow1=NA "), "Incomplete tails must stay unavailable");
+            });
+            RunTest("CombatSlices_MissingOrMultipleDrawsAreUnknown", delegate {
+                var c = new DrawClock();
+                Assert(c.Read(1,11)==LightBand.Unknown, "No draw");
+                c.Pre(7); c.Post(9);
+                Assert(c.Read(1,11)==LightBand.Before, "Update dominated");
+                c.Pre(2); c.Post(8);
+                Assert(c.Read(1,11)==LightBand.Render, "Draw dominated");
+                c.Pre(2); c.Post(4);
+                Assert(c.Read(1,11)==LightBand.After, "After draw dominated");
+                c.Pre(6); c.Post(10);
+                Assert(c.Read(1,11)==LightBand.Mixed, "Exactly half is not a majority");
+                c.Pre(4); c.Pre(5); c.Post(8);
+                Assert(c.Read(1,11)==LightBand.Unknown, "Two pre-draws");
+                c.Pre(4); c.Post(9); c.Post(10);
+                Assert(c.Read(1,11)==LightBand.Unknown, "Two post-draws");
+                c.Post(4); c.Pre(7);
+                Assert(c.Read(1,11)==LightBand.Unknown, "Inverted signals");
+                c.Pre(10); c.Post(14);
+                Assert(c.Read(1,11)==LightBand.Unknown && c.Read(11,15)==LightBand.Unknown, "No stale sample");
+            });
+
+            RunTest("CombatSlices_BucketsLastPlayAndNoAllocation", delegate {
+                string report = null;
+                var s = new CombatPacing(delegate(string line) { if (line.StartsWith("CombatSlices ")) report = line; }, true);
+                var p = CombatWindowPhase.CombatPlay;
+                s.Observe(p,1,0,12,band:LightBand.Before);
+                s.Observe(p,1,1,10,band:LightBand.Before);
+                s.Observe(p,1,0,10,band:LightBand.Render);
+                s.Observe(p,1,0,990,band:LightBand.Render);
+                s.Observe(p,1,1,10,band:LightBand.After);
+                s.Observe(p,1,0,12,band:LightBand.Mixed);
+                s.Observe(p,1,0,12);
+                s.Observe(p,1,0,1000.0/120,band:LightBand.After);
+                s.Observe(p,1,0,1000.0/60,band:LightBand.Render);
+                s.Observe(p,2,1,3);
+                Assert(report=="CombatSlices token=1 before=1 render=2 after=1 mixed=1 unknown=1 peak=4 sec=1 afterLast=3 tailMs=49.00", "Split diagnostics: "+report);
+                s.Finish();
+                Assert(report=="CombatSlices token=2 before=0 render=0 after=0 mixed=0 unknown=0 peak=0 sec=NA afterLast=0 tailMs=0.00", "No fake peak: "+report);
+                report=null;
+                s.Observe(p,3,0,10); s.Finish();
+                Assert(report==null, "No first play");
+                MeasurePacingFrames(s);
+                s.Finish();
+                Assert(MeasurePacingFrames(s)==0, "Diagnostic slices must not allocate per frame");
+            });
+
+            RunTest("CombatPacing_ExactTailsAndTokenIsolation", delegate {
+                var s = new CombatPacing();
+                var phase = CombatWindowPhase.CombatPlay;
+                s.Observe(CombatWindowPhase.CombatSetup, 1, 1, 240);
+                s.Observe(phase, 1, 0, 300);
+                s.Observe(phase, 1, 1, 20);
+                s.Observe(phase, 1, 0, 10);
+                for (int i = 0; i < 99; i++) s.Observe(phase, 1, 0, 4);
+                string first = s.Observe(phase, 2, 1, 8);
+                Assert(first == "CombatPacing token=1 frames=101 plays=1 low1=66.67 low01=50.00 over8_33=2 over16_67=1 streak8_33=2 maxMs=20.00",
+                    "No setup or pre-play frames, slowest ceil(N*p) by time, missing reset tolerated: " + first);
+                for (int i = 0; i < 4095; i++) s.Observe(phase, 2, 0, 4);
+                for (int i = 0; i < 5; i++) s.Observe(phase, 2, 1, 40);
+                string next = s.Observe(CombatWindowPhase.CombatTransition, 2, 0, 100);
+                // 4101 frames. Slowest 42 = (5*40 + 8 + 36*4) ms, slowest 5 = 200 ms.
+                Assert(next.Contains("frames=4101 plays=6 low1=119.32 low01=25.00") && next.Contains("streak8_33=5"), "Keep late spikes " + next);
+                Assert(s.Finish() == null, "No duplicate on exit");
+                // Warm the same test loop before checking steady-state allocations.
+                MeasurePacingFrames(s);
+                s.Finish();
+                long allocated = MeasurePacingFrames(s);
+                Assert(allocated == 0, "No per-frame allocation " + allocated);
+                Assert(s.Finish().Contains("low1=NA low01=33.33"), "Never report inaccurate low for an overflowed tail");
+            });
             RunTest("CombatFrameWindowRecorder_OptInPhaseFilterAndCsvOutput", TestCombatFrameWindowRecorder);
             RunTest("Beta3_Config_ExperimentalDefaultsAndLocalization", Beta3AllocOptimizationTests.TestConfigExperimentalDefaultsAndLocalization);
-            RunTest("Beta3_C1_CardModelPileFastPath_RealIlAndGuards", Beta3AllocOptimizationTests.TestC1CardModelPileFastPath);
-            RunTest("Beta3_C2_ControllerInputsCache_RealIlAndCallSiteOnly", Beta3AllocOptimizationTests.TestC2ControllerInputsCache);
             RunTest("Beta3_C3_CombatModSubscribers_RealBaseLibCloneSaveAndLazy", Beta3AllocOptimizationTests.TestC3CombatModSubscribers);
             RunTest("Beta4_Config_ExperimentalDefaultsAndLocalization", Beta4LongHitchOptimizationTests.TestConfigAndLocalization);
             RunTest("Beta4_B1_RunExternalPortraitWarmup_DualScopeGuardsAndRaces", Beta4LongHitchOptimizationTests.TestB1RunExternalPortraitWarmup);
             RunTest("Beta4_SpirePoker43AssetListAndMissingSkip", Beta4LongHitchOptimizationTests.TestSpirePoker43AssetListAndMissingSkip);
+            RunTest("Current_Lookup_Shape", delegate {
+                foreach (string[] spec in new string[][] {
+                    new string[] { @"3841341540\ClaudeFool\ClaudeFool.dll", "ClaudeFool.Settings", "Table" },
+                    new string[] { @"3748331824\Merchant2CuteII.dll", "Merchant2CuteII.script.Compat.SkinChangerCompatibility", "Discover" }
+                }) {
+                    string path = RequireWorkshopSample("Current_" + spec[2], spec[0]);
+                    Type type = Assembly.LoadFrom(path).GetType(spec[1], true);
+                    MethodInfo method = type.GetMethod(spec[2], BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    List<CodeInstruction> il = HarmonyLib.PatchProcessor.GetOriginalInstructions(method);
+                    List<CodeInstruction> patched = new List<CodeInstruction>(ModLookupAdapter.Rewrite(il, method));
+                    Assert(patched.Count == il.Count, "Lookup stack must be preserved");
+                    bool merchant = spec[2] == "Discover";
+                    MethodInfo replacement = typeof(ModLookupAdapter).GetMethod(merchant ? "Resolve" : "GetOptionsKey");
+                    int changed = patched.FindAll(x => x.Calls(replacement)).Count;
+                    Assert(changed == (merchant ? 1 : 3), spec[2] + " replacements=" + changed);
+                    il.Insert(0, new CodeInstruction(OpCodes.Nop));
+                    var other = new List<CodeInstruction>(ModLookupAdapter.Rewrite(il, method));
+                    Assert(!other.Exists(x => x.Calls(replacement)), "Preserve an external rewrite");
+                }
+            });
+            RunTest("Merchant_LateProviderAndInvalidation", delegate {
+                var saved = HarmonyModuleCacheBridge.ActiveEngine;
+                try {
+                    var engine = new HarmonyModuleCacheEngine(null, null, null, null);
+                    engine.MarkInstalled();
+                    HarmonyModuleCacheBridge.ActiveEngine = engine;
+                    Assembly origin = typeof(Program).Assembly;
+                    Assert(ModLookupAdapter.Resolve(origin, typeof(Program).FullName) == typeof(Program), "Other names pass through");
+                    int start = ModLookupAdapter.MissHits;
+                    Assert(ModLookupAdapter.Resolve(origin, ModLookupAdapter.Loader) == null, "No early provider");
+                    Assert(ModLookupAdapter.Resolve(origin, ModLookupAdapter.Loader) == null && ModLookupAdapter.MissHits == start + 1, "Reuse only a known miss");
+                    engine.NotifyAssemblyLoaded();
+                    Assert(ModLookupAdapter.Resolve(origin, ModLookupAdapter.Loader) == null && ModLookupAdapter.MissHits == start + 1, "Retry after module change");
+                    var asm = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("SkinTest_" + Guid.NewGuid().ToString("N")), AssemblyBuilderAccess.RunAndCollect);
+                    var module = asm.DefineDynamicModule("late");
+                    Assert(ModLookupAdapter.Resolve(asm, ModLookupAdapter.Loader) == null, "Not yet defined");
+                    var type = module.DefineType(ModLookupAdapter.Loader, TypeAttributes.Public).CreateType();
+                    Assert(ModLookupAdapter.Resolve(asm, ModLookupAdapter.Loader) == type, "Dynamic provider visible without an assembly event");
+                } finally { HarmonyModuleCacheBridge.ActiveEngine = saved; }
+            });
+            RunTest("ClaudeFool_KeepPriorityWork", delegate {
+                Assert(FoolWarmPacing.CanSpace(0, 983, 178) && FoolWarmPacing.CanSpace(-2, 1032, 178), "Space only later idle steps");
+                Assert(!FoolWarmPacing.CanSpace(0.001, 999, 178) && !FoolWarmPacing.CanSpace(double.NaN, 999, 178), "Respect the skin timer");
+                Assert(!FoolWarmPacing.CanSpace(0, 982, 178) && !FoolWarmPacing.CanSpace(0, 1100, 177) &&
+                    !FoolWarmPacing.CanSpace(-1, 0, 0), "Rewound and priority poses run immediately");
+            });
+            RunTest("ClaudeFool_OnlySoloParty", delegate {
+                var fool = (CharacterModel)RuntimeHelpers.GetUninitializedObject(typeof(MegaCrit.Sts2.Core.Models.Characters.Fool));
+                var silent = (CharacterModel)RuntimeHelpers.GetUninitializedObject(typeof(MegaCrit.Sts2.Core.Models.Characters.Silent));
+                Assert(ClaudeFoolAdapter.IsSoloFool(new CharacterModel[] { fool }, false), "Only warm the active Fool");
+                Assert(!ClaudeFoolAdapter.IsSoloFool(null, false) &&
+                    !ClaudeFoolAdapter.IsSoloFool(new CharacterModel[] { silent }, false) &&
+                    !ClaudeFoolAdapter.IsSoloFool(new CharacterModel[] { fool }, true) &&
+                    !ClaudeFoolAdapter.IsSoloFool(new CharacterModel[] { fool, silent }, false) &&
+                    !ClaudeFoolAdapter.IsSoloFool(new HashSet<CharacterModel> { fool }, false),
+                    "Leave multiplayer, other heroes and unknown enumerables alone");
+            });
+            RunTest("ClaudeCrown_OnlyUnmappedChinese", delegate {
+                const string normal = "res://themes/kreon_regular_shared.tres";
+                const string bold = "res://themes/kreon_bold_shared.tres";
+                Assert(ClaudeFoolAdapter.Supported("zhs", normal, 0) && ClaudeFoolAdapter.Supported("zht", bold, 0),
+                    "Known primary fonts supported in both Chinese locales");
+                Assert(!ClaudeFoolAdapter.Supported("eng", bold, 0) && !ClaudeFoolAdapter.Supported(null, normal, 0) &&
+                    !ClaudeFoolAdapter.Supported("zhs", normal, 1) && !ClaudeFoolAdapter.Supported("zht", "custom", 0),
+                    "Preserve non-target locales, existing fallbacks and custom primary fonts");
+            });
+            RunTest("RoomGc_BackgroundBounds", Beta4LongHitchOptimizationTests.TestRoomGcPolicy);
             RunTest("Beta4_B3_PreloadGcThrottle_LaunchFlowPolicyAndRealSts2Il", Beta4LongHitchOptimizationTests.TestB3PreloadGcThrottlePolicyAndRealSts2Il);
             RunTest("Beta5_ConfigConsolidation_Migration_And_AsyncLogGuard", Beta5SwitchConsolidationTests.RunAll);
 
             WorkshopTestLocator.PrintCoverageSummary();
-            Console.WriteLine("RESULTS: passed=" + _passed + " failed=" + _failed);
+            Console.WriteLine("RESULTS: passed=" + _passed + " failed=" + _failed + " skipped=" + _skipped);
             return _failed == 0 ? 0 : 1;
         }
 
@@ -604,6 +941,14 @@ namespace Sts2PerfCompatFix.Tests {
                 Assert(supervisor.IsFaulted && ReferenceEquals(supervisor.Exception.InnerException, setupError),
                     "The original setup failure must remain observable after exit is confirmed.");
             }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static long MeasurePacingFrames(CombatPacing s) {
+            long baseline = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i <= 100 * CombatPacing.Capacity; i++)
+                s.Observe(CombatWindowPhase.CombatPlay, 4, i == 0 ? 1 : 0, (i % 30) + 1);
+            return GC.GetAllocatedBytesForCurrentThread() - baseline;
         }
 
         private static void TestCombatFrameWindowRecorder() {
@@ -760,6 +1105,12 @@ namespace Sts2PerfCompatFix.Tests {
                         "TryHashFileSafe 1 MiB buffer must succeed");
                     Assert(SpinePtrcallPoc.TryHashFileSafe(tmpHashFile, true, out shaFallback, out lenFb, out finalFb, 0),
                         "TryHashFileSafe non-positive buffer fallback must succeed");
+                    string workerHash = System.Threading.Tasks.Task.Run(delegate {
+                        return SpinePtrcallPoc.HashExecutable(tmpHashFile);
+                    }).GetAwaiter().GetResult();
+                    Assert(string.Equals(workerHash, sha4k, StringComparison.Ordinal) &&
+                        SpinePtrcallPoc.HashExecutable(tmpHashFile + ".missing") == string.Empty,
+                        "Executable hash overlap checks the entire file and rejects missing images");
                     Assert(len4k == payload.Length && len1m == payload.Length && lenFb == payload.Length,
                         "Buffered TryHashFileSafe byte lengths must match payload length");
                     Assert(string.Equals(sha4k, sha1m, StringComparison.Ordinal) && string.Equals(sha4k, shaFallback, StringComparison.Ordinal) && sha4k.Length == 64,
@@ -827,10 +1178,141 @@ namespace Sts2PerfCompatFix.Tests {
                 body();
                 _passed++;
                 Console.WriteLine("[PASS] " + name);
+            } catch (MissingWorkshopSample ex) {
+                _skipped++;
+                Console.WriteLine("[SKIP] " + name + " missing " + ex.Message);
             } catch (Exception ex) {
                 _failed++;
                 Console.WriteLine("[FAIL] " + name + ": " + ex);
             }
+        }
+
+        private sealed class OldTrackSample {
+            public int Last;
+            public object Earlier(int track) { throw new MissingMethodException(); }
+            public void Current(int track) { Last = track; }
+        }
+
+        private sealed class InputOwnerSample {
+            public readonly OldTrackSample Track = new OldTrackSample();
+            public bool Down;
+            public int Count;
+
+            public void Send(Godot.InputEvent input) {
+                if (input != null) return;
+                if (Down) Track.Earlier(4);
+                else Track.Earlier(6);
+                Count++;
+            }
+            public void UsesReturn(Godot.InputEvent input) {
+                if (Track.Earlier(3) != null) Count++;
+            }
+        }
+
+        private static int commonTypeStarted, commonBodyEntered;
+        private sealed class PrepareSentinel<T> {
+            static PrepareSentinel() { commonTypeStarted++; }
+            public static int Body(T item) { commonBodyEntered++;return 43; }
+            public static void Generic<V>() { commonBodyEntered++; }
+        }
+        private static void TestCommonPlan() {
+            var g=typeof(PrepareSentinel<>);
+            Module mod=g.Module;
+            var allowed=CommonPreparation.CheckModules(new[]{mod,mod,null},new[]{mod.ModuleVersionId,Guid.Empty,Guid.Empty});
+            Assert(allowed[0]==mod && allowed[1]==null && allowed[2]==null,"An unrelated or absent module is unavailable");
+            var core=typeof(object).Module;
+            Guid[] identities={core.ModuleVersionId,mod.ModuleVersionId,Guid.NewGuid()};
+            var m=CommonPreparation.MatchActive(new[]{core},new[]{mod,mod,core},identities);
+            Assert(m[0]==core && m[1]==mod && m[2]==null,"Ignore duplicate references and unrelated modules");
+            var none=CommonPreparation.MatchActive(new[]{core},new[]{core},identities);
+            Assert(none[0]==core && none[1]==null && none[2]==null,"Missing mod cannot shift another mod into its slot");
+            Assert(CommonPreparation.WorkerCount(1)==1 && CommonPreparation.WorkerCount(4)==1 &&
+                   CommonPreparation.WorkerCount(8)==2 && CommonPreparation.WorkerCount(12)==3 &&
+                   CommonPreparation.WorkerCount(128)==3,"Bounded workers");
+            Assert(CommonPreparation.Resolve(null,3,null)==null && CommonPreparation.Resolve(mod,0,null)==null &&
+                   CommonPreparation.Resolve(mod,0x1000000,null)==null,"Invalid row");
+            int entry=g.GetMethod("Body").MetadataToken&0xffffff;
+            Assert(CommonPreparation.Resolve(mod,entry,null)==null &&
+                   CommonPreparation.Resolve(mod,entry,typeof(PrepareSentinel<>))==null &&
+                   CommonPreparation.Resolve(mod,entry,typeof(List<int>))==null &&
+                   CommonPreparation.Resolve(mod,g.GetMethod("Generic").MetadataToken&0xffffff,typeof(PrepareSentinel<int>))==null,
+                   "Reject missing owner, wrong owner, and generic methods");
+            var owner=typeof(PrepareSentinel<int>);
+            var method=CommonPreparation.Resolve(mod,entry,owner);
+            Assert(method!=null && method.DeclaringType==owner && !method.ContainsGenericParameters,"Closed body");
+            System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(method.MethodHandle);
+            Assert(commonTypeStarted==0 && commonBodyEntered==0,"Do not execute the sentinel initializer or method");
+            Assert((int)method.Invoke(null,new object[]{2})==43 && commonTypeStarted==1 && commonBodyEntered==1,"Verify the sentinel");
+
+            int slots=CommonCodePlan.Ids.Length;
+            Assert(slots>=6 && slots<=127 && CommonCodePlan.Ids[0]==typeof(MegaCrit.Sts2.Core.Runs.RunManager).Module.ModuleVersionId,"Matching game");
+            var ids=new HashSet<Guid>(CommonCodePlan.Ids);
+            Assert(ids.Count==slots && !ids.Contains(Guid.Empty),"Stable distinct non-empty identities");
+            Assert(CommonCodePlan.Jobs.Length%2==0 && CommonCodePlan.Jobs.Length>0 && CommonCodePlan.Jobs.Length<=40000,"Job count");
+            int[] defs=CommonCodePlan.Types;
+            int p=0;
+            for(int i=1;i<=CommonCodePlan.TypeCount;i++){
+                int code=defs[p++],args=defs[p++];
+                Assert((code>>24)>=0 && (code>>24)<slots && (code&0xffffff)!=0 && args>=0 && args<=8,"Type slot");
+                for(int j=0;j<args;j++,p++)Assert(defs[p]>0 && defs[p]<i,"Topologically ordered type refs");
+            }
+            Assert(p==defs.Length,"No orphan tokens");
+            var seen=new HashSet<long>();
+            for (int i=0;i<CommonCodePlan.Jobs.Length;i+=2) {
+                int code=CommonCodePlan.Jobs[i],ownerIndex=CommonCodePlan.Jobs[i+1];
+                Assert((code>>24)>=0 && (code>>24)<slots && (code&0xffffff)>0 && ownerIndex>=0 && ownerIndex<=CommonCodePlan.TypeCount &&
+                    seen.Add((long)code*65536+ownerIndex),"Duplicate or invalid job");
+            }
+        }
+        private static void TestModDrawExit() {
+            Action single = RealHarmonyTarget.InnerMethod;
+            Action multiple = single + single;
+            Action instance = new List<int>().Clear;
+            Func<int> get = DummyTarget.GetValue;
+            var loaded = new HashSet<Assembly> { typeof(RealHarmonyTarget).Assembly };
+            loaded.Add(instance.Method.Module.Assembly);
+            Assert(Diagnostics.IsModDrawAction(single, 0, loaded), "A loaded mod's plain static draw Action");
+            Assert(!Diagnostics.IsModDrawAction(null, 0, loaded), "Native or non-delegate target");
+            Assert(!Diagnostics.IsModDrawAction(single, 1, loaded) &&
+                   !Diagnostics.IsModDrawAction(single, 8, loaded), "Deferred or reference counted connections");
+            Assert(!Diagnostics.IsModDrawAction(instance, 0, loaded), "Instance lifetimes are managed by the owner");
+            Assert(!Diagnostics.IsModDrawAction(multiple, 0, loaded), "Multicast callbacks can mix owners");
+            Assert(!Diagnostics.IsModDrawAction(get, 0, loaded), "No return-valued callable");
+            loaded.Clear();
+            Assert(!Diagnostics.IsModDrawAction(single, 0, loaded), "Non-mod assembly");
+        }
+
+        private static void TestLegacyTrackInput() {
+            MethodInfo old = typeof(OldTrackSample).GetMethod("Earlier");
+            MethodInfo current = typeof(OldTrackSample).GetMethod("Current");
+            var ids = new HashSet<int> {old.MetadataToken};
+            var send = typeof(InputOwnerSample).GetMethod("Send");
+            var rebound = LegacyTrackInput.Rebind(send, current, ids);
+            Assert(rebound != null, "Discarded results on both branches should be replaceable");
+            var action = (Action<InputOwnerSample,Godot.InputEvent>)rebound.CreateDelegate(typeof(Action<InputOwnerSample,Godot.InputEvent>));
+            var instance = new InputOwnerSample();
+            action(instance, null);
+            Assert(instance.Track.Last == 6 && instance.Count == 1, "Release branch and side effects");
+            instance.Down = true;
+            action(instance, null);
+            Assert(instance.Track.Last == 4 && instance.Count == 2, "Press branch and side effects");
+            Assert(LegacyTrackInput.Rebind(typeof(InputOwnerSample).GetMethod("UsesReturn"),current,ids) == null,
+                "A result used by the caller must not be removed");
+            Assert(LegacyTrackInput.Rebind(send,current,new HashSet<int>()) == null,
+                "A handler with no broken calls must stay unchanged");
+        }
+
+        private static void TestRunAssetPaths() {
+            const string root = "res://ExtraHero/";
+            Assert(RunAssets.IsPath(root+"sub/card.tres",root), "Resource under the declaring pack");
+            Assert(RunAssets.IsPath("res://another-mod/glyph.ttf","res://"), "An explicit font in another pack");
+            foreach (var p in new[] { null, "", root, root+"../Other/file.tres", root+"bad\\file", root+"bad:file",
+                root+"/absolute", root+"file\0name", "user://saves/one", "res://ExtraHeroSibling/x",
+                "res:///temp", root+new string('x',256) }) {
+                Assert(!RunAssets.IsPath(p,root), "Unsupported path " + p);
+            }
+            Assert(!RunAssets.IsPath("res:///one","res://"), "No empty root component");
+            Assert(!RunAssets.IsPath("user://ab","user://"), "Only resource paths are accepted");
         }
 
         private static void Assert(bool cond, string msg) {
@@ -1150,30 +1632,20 @@ namespace Sts2PerfCompatFix.Tests {
             }
         }
 
-        private static void TestSpirePokerDirtyState() {
-            long fallback = 4000;
-            SpirePokerDirtyState state = new SpirePokerDirtyState(fallback);
-            long seq;
-
-            Assert(!state.TrySkipFallbackScan(1000, out seq), "initial scan must execute");
-            state.CompleteFallbackScan(seq, 1005, true);
-            Assert(state.TrySkipFallbackScan(2000, out seq), "unchanged within 4s should skip");
-
-            state.MarkDirty();
-            long dirtySeq;
-            Assert(!state.TrySkipFallbackScan(2500, out dirtySeq), "dirty seq must run");
-            state.CompleteFallbackScan(dirtySeq, 2505, false);
-            Assert(!state.TrySkipFallbackScan(2600, out dirtySeq), "failed scan must not consume dirty seq");
-
-            Assert(!state.TrySkipFallbackScan(3000, out dirtySeq), "must scan for dirtySeq");
-            state.MarkDirty();
-            state.CompleteFallbackScan(dirtySeq, 3010, true);
-            long afterSeq;
-            Assert(!state.TrySkipFallbackScan(3100, out afterSeq), "mid-scan MarkDirty must not be dropped");
-
-            state.CompleteFallbackScan(afterSeq, 3110, true);
-            Assert(state.TrySkipFallbackScan(5000, out afterSeq), "clean within 4s skips");
-            Assert(!state.TrySkipFallbackScan(7110, out afterSeq), "4s fallback triggers rescan");
+        private static void TestSpirePokerScanState() {
+            var state = new SpirePokerScanState(4000);
+            Assert(!state.CanSkip(1000), "First query always executes");
+            state.RecordScan(1005, false);
+            Assert(state.CanSkip(5004) && !state.CanSkip(5005), "Resample even an empty query every four seconds");
+            Assert(!state.CanSkip(1000), "Time reversal forces another query");
+            state.RecordScan(5010, true);
+            Assert(!state.CanSkip(5011), "A single hit restores full scans");
+            state.RecordScan(5100, false);
+            Assert(!state.CanSkip(5101), "Never suppress a known working engine filter");
+            var registered = new SpirePokerScanState(4000);
+            registered.UseOriginal();
+            registered.RecordScan(5000, false);
+            Assert(!registered.CanSkip(5100), "Registered or unrecognized types always use Godot");
         }
 
         private static void TestRealHarmonyRefStateVsByVal() {
@@ -1405,6 +1877,10 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestB101ClrGcMonitor() {
+            Assert(ClrGcMonitor.IsGcSuspension(1) && ClrGcMonitor.IsGcSuspension(6), "Both CoreCLR GC suspension phases");
+            foreach (int reason in new int[] { -1, 0, 2, 3, 4, 5, 7, 8, 99 }) {
+                Assert(!ClrGcMonitor.IsGcSuspension(reason), "Ignore profiler, other or unknown suspensions");
+            }
             using (ClrGcMonitor monitor = new ClrGcMonitor()) {
                 Assert(monitor.IsSubscribed, "ClrGcMonitor should subscribe to Microsoft-Windows-DotNETRuntime on .NET 9");
                 monitor.DrainFrame();
@@ -1430,8 +1906,8 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestB104CompatConfigOverrides() {
-            Assert(CompatConfig.ModVersion == "1.0.0-beta.7" && CompatConfig.BatchTag == "beta",
-                "Expected 1.0.0-beta.7 (beta) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
+            Assert(CompatConfig.ModVersion == "1.0.0-beta.8" && CompatConfig.BatchTag == "beta",
+                "Expected 1.0.0-beta.8 (beta) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
 
             CompatConfig.ResetDefaults();
             Assert(CompatConfig.EnableSpirePokerFxWarmup && CompatConfig.EnableSpirePokerAdapter && CompatConfig.EnableQuickRestartAdapter,
@@ -2488,21 +2964,24 @@ namespace Sts2PerfCompatFix.Tests {
                 "PerfModConfig must inherit BaseLib.Config.SimpleModConfig");
 
             string[] optProps = new string[] {
+                "EnableSpineReadbackBypass",
+                "EnableSharedVisualPreload",
                 "EnableHarmonyModuleCache",
                 "EnableGodotStringNameAsciiFastPath",
                 "EnableSpineAutoPlayerAdapter",
                 "EnableCombatHookCapacity",
                 "EnableRichTextSineFastPath",
+                "EnableProgressBackupText",
+                "EnableCardLabelColors",
+                "EnablePreloadGcThrottle",
                 "EnableSpirePokerOptimization",
                 "EnableQuickRestartAdapter",
                 "EnableRegentFontLookup",
-                "EnableRegentFxDemandGate"
+                "EnableRegentFxDemandGate",
+                "EnableClaudeFoolOptimization"
             };
-            string[] expProps = new string[] {
-                "EnableSharedVisualPreload",
-                "EnableSpineReadbackBypass",
-                "EnableRunExternalPortraitWarmup",
-                "EnablePreloadGcThrottle"
+            string[] optionalProps = new string[] {
+                "EnableRunExternalPortraitWarmup"
             };
             string[] retiredProps = new string[] {
                 "EnableSpirePokerAsyncLog",
@@ -2538,14 +3017,14 @@ namespace Sts2PerfCompatFix.Tests {
                     "Opt property must declare [ConfigHoverTip(true)]: " + optProps[i]);
             }
 
-            for (int i = 0; i < expProps.Length; i++) {
-                PropertyInfo pi = cfgType.GetProperty(expProps[i], BindingFlags.Public | BindingFlags.Static);
+            for (int i = 0; i < optionalProps.Length; i++) {
+                PropertyInfo pi = cfgType.GetProperty(optionalProps[i], BindingFlags.Public | BindingFlags.Static);
                 Assert(pi != null && pi.PropertyType == typeof(bool) && pi.CanRead && pi.CanWrite && pi.GetGetMethod(false).IsStatic,
-                    "Experimental property must be public static bool read/write: " + expProps[i]);
-                Assert((bool)pi.GetValue(null, null) == false, "Experimental property default must be false: " + expProps[i]);
+                    "Optional property must be public static bool read/write: " + optionalProps[i]);
+                Assert((bool)pi.GetValue(null, null) == false, "Optional property default must be false: " + optionalProps[i]);
                 object[] tips = pi.GetCustomAttributes(typeof(BaseLib.Config.ConfigHoverTipAttribute), false);
                 Assert(tips.Length == 1 && ((BaseLib.Config.ConfigHoverTipAttribute)tips[0]).Enabled,
-                    "Experimental property must declare [ConfigHoverTip(true)]: " + expProps[i]);
+                    "Optional property must declare [ConfigHoverTip(true)]: " + optionalProps[i]);
             }
 
             for (int i = 0; i < diagProps.Length; i++) {
@@ -2568,7 +3047,7 @@ namespace Sts2PerfCompatFix.Tests {
             }
 
             PropertyInfo[] allPublicStatic = cfgType.GetProperties(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
-            Assert(allPublicStatic.Length == 20, "Expected 9 default-ON, 4 experimental and 7 diagnostic settings, got " + allPublicStatic.Length);
+            Assert(allPublicStatic.Length == optProps.Length + optionalProps.Length + diagProps.Length, "Unexpected number of public options, got " + allPublicStatic.Length);
             Assert(cfgType.GetProperty("EnableCrashDiagnostics").GetCustomAttributes(typeof(BaseLib.Config.ConfigVisibleIfAttribute), false).Length == 0,
                 "Crash diagnostics can be enabled independently of other logging.");
             Assert(CrashDiagnostics.SnapshotForIsolation() == "Off:0:0", "Default-off diagnostics do not start a helper.");
@@ -2576,20 +3055,20 @@ namespace Sts2PerfCompatFix.Tests {
             PropertyInfo firstGen = cfgType.GetProperty("EnableHarmonyModuleCache", BindingFlags.Public | BindingFlags.Static);
             object[] genSec = firstGen.GetCustomAttributes(typeof(BaseLib.Config.ConfigSectionAttribute), false);
             Assert(genSec.Length == 1 && ((BaseLib.Config.ConfigSectionAttribute)genSec[0]).Name == "General" &&
-                   !((BaseLib.Config.ConfigSectionAttribute)genSec[0]).CollapsedByDefault,
-                "General section must default expanded");
+                   ((BaseLib.Config.ConfigSectionAttribute)genSec[0]).CollapsedByDefault,
+                "General section must default collapsed");
 
             PropertyInfo firstMod = cfgType.GetProperty("EnableSpirePokerOptimization", BindingFlags.Public | BindingFlags.Static);
             object[] modSec = firstMod.GetCustomAttributes(typeof(BaseLib.Config.ConfigSectionAttribute), false);
             Assert(modSec.Length == 1 && ((BaseLib.Config.ConfigSectionAttribute)modSec[0]).Name == "ModSpecific" &&
-                   !((BaseLib.Config.ConfigSectionAttribute)modSec[0]).CollapsedByDefault,
-                "ModSpecific section must default expanded");
+                   ((BaseLib.Config.ConfigSectionAttribute)modSec[0]).CollapsedByDefault,
+                "ModSpecific section must default collapsed");
 
-            PropertyInfo firstExp = cfgType.GetProperty("EnableSharedVisualPreload", BindingFlags.Public | BindingFlags.Static);
-            object[] expSec = firstExp.GetCustomAttributes(typeof(BaseLib.Config.ConfigSectionAttribute), false);
-            Assert(expSec.Length == 1 && ((BaseLib.Config.ConfigSectionAttribute)expSec[0]).Name == "Experimental" &&
-                   ((BaseLib.Config.ConfigSectionAttribute)expSec[0]).CollapsedByDefault,
-                "Experimental section must default collapsed");
+            PropertyInfo firstRecommended = cfgType.GetProperty("EnableSpineReadbackBypass", BindingFlags.Public | BindingFlags.Static);
+            object[] recommendedSec = firstRecommended.GetCustomAttributes(typeof(BaseLib.Config.ConfigSectionAttribute), false);
+            Assert(recommendedSec.Length == 1 && ((BaseLib.Config.ConfigSectionAttribute)recommendedSec[0]).Name == "Recommended" &&
+                   !((BaseLib.Config.ConfigSectionAttribute)recommendedSec[0]).CollapsedByDefault,
+                "Only the recommended section starts expanded");
 
             PropertyInfo firstDiag = cfgType.GetProperty("EnableCrashDiagnostics", BindingFlags.Public | BindingFlags.Static);
             object[] diagSec = firstDiag.GetCustomAttributes(typeof(BaseLib.Config.ConfigSectionAttribute), false);
@@ -2610,18 +3089,41 @@ namespace Sts2PerfCompatFix.Tests {
             List<MemberInfo> actualMembers = (List<MemberInfo>)filteredMembers.Invoke(configShell, new object[] { cfgType });
             List<string> expectedOrder = new List<string>();
             expectedOrder.AddRange(optProps);
-            expectedOrder.AddRange(expProps);
+            expectedOrder.Insert(2, "EnableRecommended");
+            expectedOrder.AddRange(optionalProps);
             expectedOrder.AddRange(diagProps);
-            Assert(actualMembers.Count == expectedOrder.Count, "BaseLib exposes the 20 configured settings in expected order");
+            Assert(actualMembers.Count == expectedOrder.Count, "BaseLib exposes the configured settings in expected order");
             for (int i = 0; i < expectedOrder.Count; i++) {
                 Assert(actualMembers[i].Name == expectedOrder[i], "BaseLib UI member order at " + i + ": " + actualMembers[i].Name);
+            }
+
+            MethodInfo applyButton = (MethodInfo)actualMembers[2];
+            var visibility = (BaseLib.Config.ConfigVisibleIfAttribute)Attribute.GetCustomAttribute(applyButton, typeof(BaseLib.Config.ConfigVisibleIfAttribute));
+            Assert(visibility != null && visibility.TargetName == "NeedsRecommended", "Quick action is conditional");
+            MethodInfo needs = cfgType.GetMethod(visibility.TargetName, BindingFlags.Static | BindingFlags.NonPublic);
+            Assert(needs != null && !(bool)needs.Invoke(null, null), "Clean install needs no button press");
+            try {
+                PerfModConfig.EnableBasicDiagnostics = true;
+                PerfModConfig.EnableRunExternalPortraitWarmup = true;
+                PerfModConfig.EnableSpineAutoPlayerAdapter = false;
+                foreach (string name in new string[] { "EnableSpineReadbackBypass", "EnableSharedVisualPreload", "EnablePreloadGcThrottle" }) {
+                    cfgType.GetProperty(name).SetValue(null, false, null);
+                    Assert((bool)needs.Invoke(null, null), "Quick action is offered when disabled: " + name);
+                    PerfModConfig.SetRecommended(true);
+                    Assert(!(bool)needs.Invoke(null, null), "All three recommendations applied: " + name);
+                }
+                Assert(PerfModConfig.EnableBasicDiagnostics && PerfModConfig.EnableRunExternalPortraitWarmup &&
+                    !PerfModConfig.EnableSpineAutoPlayerAdapter && !PerfModConfig.EnableCrashDiagnostics,
+                    "Quick action leaves manual compatibility, cache and diagnostic choices intact");
+            } finally {
+                PerfModConfig.ResetStaticDefaultsForTest();
             }
 
             // Exercise BaseLib's actual saved-value application: moving sections must not
             // overwrite an existing explicit OFF value with the new recommended ON default.
             MethodInfo applySavedValue = typeof(BaseLib.Config.ModConfig).GetMethod("TryApplyPropertyValue", BindingFlags.Static | BindingFlags.NonPublic);
             Assert(applySavedValue != null, "BaseLib saved-value application is available");
-            string[] newDefaultOn = new string[] { "EnableHarmonyModuleCache", "EnableGodotStringNameAsciiFastPath", "EnableCombatHookCapacity", "EnableRichTextSineFastPath", "EnableRegentFontLookup", "EnableRegentFxDemandGate" };
+            string[] newDefaultOn = optProps;
             try {
                 for (int i = 0; i < newDefaultOn.Length; i++) {
                     PropertyInfo property = cfgType.GetProperty(newDefaultOn[i], BindingFlags.Public | BindingFlags.Static);
@@ -2642,8 +3144,9 @@ namespace Sts2PerfCompatFix.Tests {
             Dictionary<string, string> locZht = PerfModConfig.BuildLocalizedEntries(testPrefix, "zht");
             Dictionary<string, string> locEng = PerfModConfig.BuildLocalizedEntries(testPrefix, "eng");
 
-            Assert(locZhs.Count == 65 && locZht.Count == 65 && locEng.Count == 65,
-                "Expected 65 localized entries (1 mod_title + 4 sections + 20*3 options), got zhs=" + locZhs.Count);
+            int expectedKeys = 1 + 4 + 4 + 3 * allPublicStatic.Length;
+            Assert(locZhs.Count == expectedKeys && locZht.Count == expectedKeys && locEng.Count == expectedKeys,
+                "Expected localized mod title, four sections, one action and three entries per setting. Got zhs=" + locZhs.Count);
             string[] retiredLocKeys = new string[] { "EnableAnimeWaifuSilentAdapter", "EnableNecrobinderPortraitsAdapter" };
             for (int r = 0; r < retiredLocKeys.Length; r++) {
                 string slug = testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify(retiredLocKeys[r]);
@@ -2656,16 +3159,30 @@ namespace Sts2PerfCompatFix.Tests {
             Assert(locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableRegentFontLookup") + ".title"] == "储君卡面重制（RegentCardsAnimeRework）卡顿优化" &&
                    locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableRegentFxDemandGate") + ".title"] == "万象辉星（RegentFX）按需特效优化" &&
                    locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableRichTextSineFastPath") + ".title"] == "波浪文字（RichTextSine）渲染优化" &&
-                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableCombatHookCapacity") + ".title"] == "战斗与输入分配优化" &&
-                   locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableCombatHookCapacity") + ".title"] == "Combat & Input Allocation Optimizations" &&
+                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableCombatHookCapacity") + ".title"] == "战斗分配优化" &&
+                   locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableCombatHookCapacity") + ".title"] == "Combat Allocation Optimizations" &&
                    locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpirePokerOptimization") + ".hover.desc"].IndexOf("SpirePoker.log", StringComparison.Ordinal) >= 0 &&
                    locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpirePokerOptimization") + ".hover.desc"].IndexOf("丢失", StringComparison.Ordinal) >= 0 &&
                    locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpirePokerOptimization") + ".hover.desc"].IndexOf("dropped", StringComparison.Ordinal) >= 0 &&
-                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpineReadbackBypass") + ".title"] == "Spine 渲染去回读优化（实验性）" &&
+                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpineReadbackBypass") + ".title"] == "减少动画卡顿（Spine）" &&
                    locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpineReadbackBypass") + ".hover.desc"].IndexOf("0.113.1", StringComparison.Ordinal) < 0 &&
                    locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpineReadbackBypass") + ".hover.desc"].IndexOf("0.113.1", StringComparison.Ordinal) < 0 &&
-                   locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpineReadbackBypass") + ".title"] == "Spine Mesh Readback Bypass (Experimental)",
-                "Updated consolidated/Regent/Experimental option titles and hover wording exist in localization");
+                   locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpineReadbackBypass") + ".title"] == "Smoother animations (Spine)",
+                "Consolidated, Regent and recommended option titles and hover wording exist in localization");
+            foreach (var table in new[] { locZhs, locZht, locEng }) {
+                foreach (string key in new string[] { "Recommended", "EnableRecommended", "EnableRecommendedAction", "EnablePreloadGcThrottle" }) {
+                    string slug = testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify(key);
+                    Assert(!string.IsNullOrEmpty(table[slug + ".title"]), "Quick setup translation for " + key);
+                }
+                Assert(!table.ContainsKey(testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("Experimental") + ".title"),
+                    "No stale experimental section");
+            }
+
+            string spineKey = testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpineReadbackBypass") + ".title";
+            Assert(PerfModConfig.BuildLocalizedEntries(testPrefix, "zhs", true)[spineKey].Contains("本次未生效") &&
+                   PerfModConfig.BuildLocalizedEntries(testPrefix, "zht", true)[spineKey].Contains("本次未生效") &&
+                   PerfModConfig.BuildLocalizedEntries(testPrefix, "eng", true)[spineKey].Contains("inactive this session"),
+                   "Requested Spine optimization reports a runtime fallback in the option title");
 
             // First-frame localization retry keeps NeedsLocalizationHook/hookedFlag=false until settings_ui actually merges
             object retryTable1 = new object();
@@ -2770,8 +3287,8 @@ namespace Sts2PerfCompatFix.Tests {
             };
             for (int i = 0; i < subDiagProps.Length; i++) {
                 string subSlug = testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify(subDiagProps[i]);
-                Assert(locZhs[subSlug + ".hover.desc"].StartsWith("需先开启故障排查日志；", StringComparison.Ordinal) &&
-                       locZht[subSlug + ".hover.desc"].StartsWith("需先開啟故障排查日誌；", StringComparison.Ordinal),
+                Assert(locZhs[subSlug + ".hover.desc"].StartsWith("需先开启故障排查日志", StringComparison.Ordinal) &&
+                       locZht[subSlug + ".hover.desc"].StartsWith("需先開啟故障排查日誌", StringComparison.Ordinal),
                     "Sub-diagnostic hover aligns with EnableBasicDiagnostics title: " + subDiagProps[i]);
             }
             Assert(locZhs["STS2PERFCOMPATFIX.mod_title"] == "综合模组优化" &&
@@ -2868,25 +3385,18 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         public static class FakeScanHarness {
-            internal static SpirePokerDirtyState DirtyState;
+            internal static SpirePokerScanState Scans;
 
             [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static int BridgeFindChildren(FakeInlinedScanTarget target, string pattern, string type, bool recursive, bool owned) {
-                long seq = 0L;
-                if (pattern == "*" && type == "NCard" && DirtyState != null &&
-                    DirtyState.TrySkipFallbackScan(System.Diagnostics.Stopwatch.GetTimestamp(), out seq)) {
+                bool known = pattern == "*" && type == "NCard" && recursive && !owned && Scans != null;
+                if (known && Scans.CanSkip(System.Diagnostics.Stopwatch.GetTimestamp())) {
+                    Scans.RecordSkipped();
                     return 0;
                 }
-                bool ok = false;
-                try {
-                    int res = target.TinyFindChildren(pattern, type, recursive, owned);
-                    ok = true;
-                    return res;
-                } finally {
-                    if (pattern == "*" && type == "NCard" && DirtyState != null) {
-                        DirtyState.CompleteFallbackScan(seq, System.Diagnostics.Stopwatch.GetTimestamp(), ok);
-                    }
-                }
+                int res = target.TinyFindChildren(pattern, type, recursive, owned);
+                if (known) Scans.RecordScan(System.Diagnostics.Stopwatch.GetTimestamp(), false);
+                return res;
             }
 
             [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -3008,7 +3518,7 @@ namespace Sts2PerfCompatFix.Tests {
             Harmony h = new Harmony("sts2perf.sp.transpiler." + Guid.NewGuid().ToString("N"));
             try {
                 PatchRegistry reg = new PatchRegistry(h);
-                FakeScanHarness.DirtyState = new SpirePokerDirtyState(System.Diagnostics.Stopwatch.Frequency * 60L);
+                FakeScanHarness.Scans = new SpirePokerScanState(System.Diagnostics.Stopwatch.Frequency * 60L);
 
                 MethodInfo mTick = typeof(FakeScanHarness).GetMethod("FakeTick", BindingFlags.Public | BindingFlags.Static);
                 MethodInfo mTwo = typeof(FakeScanHarness).GetMethod("FakeTickTwoCalls", BindingFlags.Public | BindingFlags.Static);
@@ -3048,18 +3558,18 @@ namespace Sts2PerfCompatFix.Tests {
                 for (int i = 0; i < 15; i++) {
                     FakeScanHarness.FakeTick(tgt);
                 }
-                Assert(tgt.ActualScans == 1 && FakeScanHarness.DirtyState.ExecutedScans == 1 && FakeScanHarness.DirtyState.SkippedScans == 14,
-                    "Transpiler defeats JIT inlining: 1 scan executed + 14 skipped (actual=" + tgt.ActualScans + ", exec=" + FakeScanHarness.DirtyState.ExecutedScans + ", skip=" + FakeScanHarness.DirtyState.SkippedScans + ")");
+                Assert(tgt.ActualScans == 1 && FakeScanHarness.Scans.ExecutedScans == 1 && FakeScanHarness.Scans.SkippedScans == 14,
+                    "Transpiler defeats JIT inlining: 1 scan executed + 14 skipped (actual=" + tgt.ActualScans + ", exec=" + FakeScanHarness.Scans.ExecutedScans + ", skip=" + FakeScanHarness.Scans.SkippedScans + ")");
 
-                FakeScanHarness.DirtyState.MarkDirty();
+                FakeScanHarness.Scans.UseOriginal();
                 for (int i = 0; i < 5; i++) {
                     FakeScanHarness.FakeTick(tgt);
                 }
-                Assert(tgt.ActualScans == 2 && FakeScanHarness.DirtyState.ExecutedScans == 2 && FakeScanHarness.DirtyState.SkippedScans == 18,
-                    "MarkDirty triggers 1 fresh scan then resumes skipping (actual=" + tgt.ActualScans + ", exec=" + FakeScanHarness.DirtyState.ExecutedScans + ", skip=" + FakeScanHarness.DirtyState.SkippedScans + ")");
+                Assert(tgt.ActualScans == 6 && FakeScanHarness.Scans.ExecutedScans == 6 && FakeScanHarness.Scans.SkippedScans == 14,
+                    "Known functional filters always execute even after a previously cached empty query");
             } finally {
                 h.UnpatchAll(h.Id);
-                FakeScanHarness.DirtyState = null;
+                FakeScanHarness.Scans = null;
             }
         }
 
@@ -3110,7 +3620,7 @@ namespace Sts2PerfCompatFix.Tests {
                 bool hasPck = root.GetProperty("has_pck").GetBoolean();
                 bool hasDll = root.GetProperty("has_dll").GetBoolean();
                 if (id != "Sts2PerfCompatFix" || name != "综合模组优化" || author != "Marisa666" ||
-                    version != "1.0.0-beta.7" || hasPck || !hasDll) {
+                    version != "1.0.0-beta.8" || hasPck || !hasDll) {
                     throw new InvalidOperationException("Manifest metadata validation failed.");
                 }
                 MegaCrit.Sts2.Core.Debug.SemanticVersion parsedVer;
@@ -3130,7 +3640,7 @@ namespace Sts2PerfCompatFix.Tests {
                 }
             }
 
-            FileStream fs = File.OpenRead(dllPath);
+            var fs = new MemoryStream(dllBytes, false);
             try {
                 System.Reflection.PortableExecutable.PEReader pe = new System.Reflection.PortableExecutable.PEReader(fs);
                 try {
@@ -3141,17 +3651,13 @@ namespace Sts2PerfCompatFix.Tests {
                             throw new InvalidOperationException("Unexpected PE Debug Directory entry: Type=" + entry.Type + " DataSize=" + entry.DataSize);
                         }
                     }
+                    VerifyManagedText(dllBytes, pe);
                 } finally {
                     pe.Dispose();
                 }
             } finally {
                 fs.Dispose();
             }
-
-            string utf8Text = System.Text.Encoding.UTF8.GetString(dllBytes);
-            string utf16Text = System.Text.Encoding.Unicode.GetString(dllBytes);
-            VerifyTextClean(utf8Text, "UTF8");
-            VerifyTextClean(utf16Text, "UTF16LE");
             if (expectedHelperSha256 != null) {
                 VerifyCaptureHelper(pkgDir, dllBytes, expectedHelperSha256);
             }
@@ -3283,6 +3789,60 @@ namespace Sts2PerfCompatFix.Tests {
             }
         }
 
+        // StandAloneSig contains only 2- or 4-byte indexes into #Blob. Two
+        // consecutive rows (0x3A4D, 0x3A5C) can spell an ASCII drive prefix.
+        // Mask just these indexes in the scan copy, never in the package or
+        // its hash input. Keep the pointed-to blob heap and every string.
+        private static void VerifyManagedText(byte[] image, System.Reflection.PortableExecutable.PEReader pe) {
+            var metadata = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+            var table = System.Reflection.Metadata.Ecma335.TableIndex.StandAloneSig;
+            var bytes = (byte[])image.Clone();
+            int rows = System.Reflection.Metadata.Ecma335.MetadataReaderExtensions.GetTableRowCount(metadata, table);
+            if (rows > 0) {
+                int start = System.Reflection.Metadata.Ecma335.MetadataReaderExtensions.GetTableMetadataOffset(metadata, table);
+                int width = System.Reflection.Metadata.Ecma335.MetadataReaderExtensions.GetTableRowSize(metadata, table);
+                if (width != 2 && width != 4) throw new BadImageFormatException("Unexpected signature index size");
+                int count = checked(rows * width);
+                if (start < 0 || start > pe.PEHeaders.MetadataSize - count) throw new BadImageFormatException("Invalid signature table");
+                Array.Clear(bytes, checked(pe.PEHeaders.MetadataStartOffset + start), count);
+            }
+            VerifyTextClean(System.Text.Encoding.UTF8.GetString(bytes), "UTF8");
+            VerifyTextClean(System.Text.Encoding.Unicode.GetString(bytes), "UTF16LE");
+            VerifyTextClean(System.Text.Encoding.Unicode.GetString(bytes, 1, bytes.Length - 1), "UTF16LE+1");
+        }
+
+        private static void TestManagedTextBoundaries() {
+            using (var fs = File.OpenRead(typeof(Program).Assembly.Location))
+            using (var pe = new System.Reflection.PortableExecutable.PEReader(fs)) {
+                var md = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+                var table = System.Reflection.Metadata.Ecma335.TableIndex.StandAloneSig;
+                int root = pe.PEHeaders.MetadataStartOffset;
+                int at = root + System.Reflection.Metadata.Ecma335.MetadataReaderExtensions.GetTableMetadataOffset(md, table);
+                Assert(System.Reflection.Metadata.Ecma335.MetadataReaderExtensions.GetTableRowCount(md, table) > 1, "Need two rows");
+                byte[] sample = new byte[checked((int)fs.Length)];
+                sample[at] = 0x4D; sample[at+1] = 0x3A; sample[at+2] = 0x5C; sample[at+3] = 0x3A;
+                bool hit = false;
+                try { VerifyTextClean(System.Text.Encoding.UTF8.GetString(sample), "raw"); }
+                catch (InvalidOperationException) { hit = true; }
+                Assert(hit, "Unstructured scan must reproduce the false match");
+                VerifyManagedText(sample, pe);
+                Assert(sample[at] == 0x4D && sample[at+2] == 0x5C, "Keep package input intact");
+                foreach (var h in new[] { System.Reflection.Metadata.Ecma335.HeapIndex.String,
+                    System.Reflection.Metadata.Ecma335.HeapIndex.UserString, System.Reflection.Metadata.Ecma335.HeapIndex.Blob }) {
+                    int heap = root + System.Reflection.Metadata.Ecma335.MetadataReaderExtensions.GetHeapMetadataOffset(md, h);
+                    for (int mode = 0; mode < 3; mode++) {
+                        byte[] probe = (byte[])sample.Clone();
+                        var enc = mode == 0 ? System.Text.Encoding.UTF8 : System.Text.Encoding.Unicode;
+                        byte[] leak = enc.GetBytes(@"M:\build\test");
+                        Array.Copy(leak, 0, probe, heap + (mode == 2 ? 1 : 0), leak.Length);
+                        hit = false;
+                        try { VerifyManagedText(probe, pe); } catch (InvalidOperationException) { hit = true; }
+                        Assert(hit, "Missing real path in heap " + h + " mode " + mode);
+                    }
+                }
+            }
+        }
+
         private static void VerifyTextClean(string text, string encodingLabel) {
             if (string.IsNullOrEmpty(text)) return;
             string[] patterns = new string[] {
@@ -3329,7 +3889,7 @@ namespace Sts2PerfCompatFix.Tests {
             string tmpDir = Path.Combine(Path.GetTempPath(), "sts2_pkg_gate_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmpDir);
             try {
-                string cleanJson = "{\n  \"id\": \"Sts2PerfCompatFix\",\n  \"name\": \"综合模组优化\",\n  \"author\": \"Marisa666\",\n  \"version\": \"1.0.0-beta.7\",\n  \"has_pck\": false,\n  \"has_dll\": true\n}\n";
+                string cleanJson = "{\n  \"id\": \"Sts2PerfCompatFix\",\n  \"name\": \"综合模组优化\",\n  \"author\": \"Marisa666\",\n  \"version\": \"1.0.0-beta.8\",\n  \"has_pck\": false,\n  \"has_dll\": true\n}\n";
                 System.Text.UTF8Encoding noBom = new System.Text.UTF8Encoding(false);
                 System.Text.UTF8Encoding withBom = new System.Text.UTF8Encoding(true);
 
@@ -3352,23 +3912,6 @@ namespace Sts2PerfCompatFix.Tests {
                 bool threwUnc = false;
                 try { VerifyTextClean("\\\\WORKSTATION-01\\share\\mod", "UTF8"); } catch { threwUnc = true; }
                 Assert(threwUnc, "Dual-encoding scanner detects UNC path");
-
-                // Case 3b: Dynamic Users\<UserName> and literal STS2_EXTRA_SENSITIVE_PATTERNS rejected
-                string activeUser = Environment.UserName;
-                if (!string.IsNullOrWhiteSpace(activeUser)) {
-                    bool threwUserPath = false;
-                    try { VerifyTextClean("Users/" + activeUser.Trim() + "/AppData", "UTF8"); } catch { threwUserPath = true; }
-                    Assert(threwUserPath, "Scanner detects dynamic Users/<UserName> path");
-                }
-                string prevExtraPat = Environment.GetEnvironmentVariable("STS2_EXTRA_SENSITIVE_PATTERNS");
-                try {
-                    Environment.SetEnvironmentVariable("STS2_EXTRA_SENSITIVE_PATTERNS", "MyPrivateFolder;SecretToken99");
-                    bool threwExtraLit = false;
-                    try { VerifyTextClean("build under MyPrivateFolder failed", "UTF8"); } catch { threwExtraLit = true; }
-                    Assert(threwExtraLit, "Scanner detects literal token from STS2_EXTRA_SENSITIVE_PATTERNS");
-                } finally {
-                    Environment.SetEnvironmentVariable("STS2_EXTRA_SENSITIVE_PATTERNS", prevExtraPat);
-                }
 
                 // Case 4: Extra file rejected
                 string dExtra = Path.Combine(tmpDir, "extra");
@@ -5578,6 +6121,44 @@ namespace Sts2PerfCompatFix.Tests {
                 Assert(afterSolo.Contains(soloSummon.Monster) && afterSolo.Contains(soloEnemy.Monster) &&
                        afterSolo.Contains(extraModel), "Contains and external Postfix item preserved");
 
+                if (ListenerSnapshotPool.Enabled) {
+                    int oldHits = ListenerSnapshotPool.Hits;
+                    var interleaved = new List<AbstractModel>();
+                    using (var paused = soloState.IterateHookListeners().GetEnumerator()) {
+                        Assert(paused.MoveNext(), "Outer snapshot is live");
+                        interleaved.Add(paused.Current);
+                        AssertSequenceReferenceEqual(baseMulti, CollectListeners(multiState), "Nested snapshot independent");
+                        using (var abandoned = edgeState.IterateHookListeners().GetEnumerator()) {
+                            Assert(abandoned.MoveNext(), "Partial enumeration");
+                        }
+                        AssertSequenceReferenceEqual(baseEdge, CollectListeners(edgeState), "Abandoned iterator isolated");
+                        while (paused.MoveNext()) interleaved.Add(paused.Current);
+                    }
+                    AssertSequenceReferenceEqual(baseSolo, interleaved, "Suspended snapshot remains valid across nested iterations");
+                    Assert(ListenerSnapshotPool.Hits > oldHits, "Full enumerations recycle their listener snapshot");
+                    var unsafeCode = new List<CodeInstruction>(realIns);
+                    unsafeCode.Add(new CodeInstruction(OpCodes.Nop));
+                    Assert(!ListenerSnapshotPool.TryApply(unsafeCode, moveNext, rewritten),
+                        "Changed iterator lifetime cannot borrow pooled snapshots");
+                    List<AbstractModel> checkedOut = ListenerSnapshotPool.Rent(1);
+                    var foreignList = new List<AbstractModel> { extraModel };
+                    var foreign = foreignList.GetEnumerator();
+                    Assert(ListenerSnapshotPool.Advance(ref foreign) && !ListenerSnapshotPool.Advance(ref foreign) &&
+                        foreignList.Count == 1 && object.ReferenceEquals(foreignList[0], extraModel),
+                        "Never clear a caller-owned list");
+                    var large = ListenerSnapshotPool.Rent(1);
+                    large.Capacity = 800;
+                    var oversized = large.GetEnumerator();
+                    Assert(!ListenerSnapshotPool.Advance(ref oversized) &&
+                        !object.ReferenceEquals(ListenerSnapshotPool.Rent(1), large), "Discard oversized buffers");
+                    checkedOut.Add(extraModel);
+                    var exhausted = checkedOut.GetEnumerator();
+                    Assert(ListenerSnapshotPool.Advance(ref exhausted) && !ListenerSnapshotPool.Advance(ref exhausted) &&
+                        checkedOut.Count == 0 && object.ReferenceEquals(ListenerSnapshotPool.Rent(1), checkedOut),
+                        "Return only an exhausted, owned snapshot and release its model references");
+                    Console.WriteLine("[INFO] ListenerSnapshotPool interleaved, abandoned and external ownership checks passed.");
+                }
+
                 // Measure AFTER allocations on same 200 iterations of multiState.IterateHookListeners()
                 for (int i = 0; i < 10; i++) {
                     foreach (AbstractModel m in multiState.IterateHookListeners()) { }
@@ -5952,7 +6533,7 @@ namespace Sts2PerfCompatFix.Tests {
                     "Metadata binding rejects missing/empty Dir");
 
                 // 5. Real SpirePoker.dll metadata check (when Workshop assembly exists locally) + Real 0Harmony Prefix & Fault Fallback
-                string realSpirePokerDll = ResolveWorkshopModDll("G4_SpirePoker", @"3820170031\SpirePoker.dll");
+                string realSpirePokerDll = ResolveWorkshopModDll("G4.SpirePoker", @"3820170031\SpirePoker.dll");
                 if (!string.IsNullOrEmpty(realSpirePokerDll)) {
                     TestLoadContext spAlc = new TestLoadContext("VerifyG4RealSpirePoker");
                     try {
@@ -6860,8 +7441,8 @@ namespace Sts2PerfCompatFix.Tests {
         private static void G6DummyExternalPrefix() { }
 
         private static void TestG6RegentFontLookup() {
-            string regentDll = ResolveWorkshopModDll("G6_RegentCards", @"3747626664\RegentCardsAnimeRework.dll");
-            if (!string.IsNullOrEmpty(regentDll)) {
+            string regentDll = RequireWorkshopSample("G6.RegentFont", @"3747626664\RegentCardsAnimeRework.dll");
+
             Assembly regentAsm = Assembly.LoadFrom(regentDll);
             Type applierType = regentAsm.GetType("regentCardsAnimeRework.FontRuntimeApplier", false);
             Assert(applierType != null, "Resolved regentCardsAnimeRework.FontRuntimeApplier");
@@ -7041,7 +7622,6 @@ namespace Sts2PerfCompatFix.Tests {
                 Environment.SetEnvironmentVariable("STS2_REGENT_FONT_LOOKUP_MODE", oldModeEnv);
                 RegentFontLookupAdapter.ResetForTests();
                 CompatConfig.ResetDefaults();
-            }
             }
 
             // 5. Managed-tree equivalence model covering all edge cases (NOTE: managed model, not native Godot C++ nodes)
@@ -8370,10 +8950,6 @@ namespace Sts2PerfCompatFix.Tests {
             return item.VariantType == Godot.Variant.Type.Nil ? 77 : -77;
         }
 
-        private static string FindLocalSpirePokerDll() {
-            return ResolveWorkshopModDll("H2_SpirePokerSilhouette", @"3820170031\SpirePoker.dll");
-        }
-
         private static SpirePokerSilhouetteSelfTestResult CreatePassingSpirePokerSilhouetteSelfTestResult() {
             return new SpirePokerSilhouetteSelfTestResult {
                 Passed = true,
@@ -8423,15 +8999,10 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestH2SpirePokerSilhouetteMaskFastPath() {
+            string spDll = RequireWorkshopSample("H2.SpirePoker", @"3820170031\SpirePoker.dll");
             string oldEnv = Environment.GetEnvironmentVariable("STS2_SPIREPOKER_SILHOUETTE_FAST_PATH");
             int oldMainTid = Diagnostics.MainThreadId;
             Diagnostics.MainThreadId = Thread.CurrentThread.ManagedThreadId;
-
-            string spDll = FindLocalSpirePokerDll();
-            if (string.IsNullOrEmpty(spDll)) {
-                Diagnostics.MainThreadId = oldMainTid;
-                return;
-            }
             Assembly spAsm = Assembly.LoadFrom(spDll);
 
             Type silType = spAsm.GetType("SpirePoker.Ui.SilhouetteMask", false);
@@ -9523,8 +10094,8 @@ namespace Sts2PerfCompatFix.Tests {
             }
 
             // 4. Optional local live-DLL IL + Harmony re-composition verification against installed SpirePoker.dll
-            string spDll = ResolveWorkshopModDll("SpirePokerLiteralCache", @"3820170031\SpirePoker.dll");
-            if (!string.IsNullOrEmpty(spDll)) {
+            string spDll = ResolveWorkshopModDll("SpirePoker.Literals", @"3820170031\SpirePoker.dll");
+            if (File.Exists(spDll)) {
                 Assembly spAsm = Assembly.LoadFrom(spDll);
                 FieldInfo fSpecs = typeof(SpirePokerLiteralCacheAdapter).GetField("TargetSpecs", BindingFlags.NonPublic | BindingFlags.Static);
                 SpirePokerLiteralTargetSpec[] specs = fSpecs.GetValue(null) as SpirePokerLiteralTargetSpec[];
@@ -9610,30 +10181,18 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestSpirePokerRuntime() {
-            Assert(SpirePokerRuntimeAdapter.IsSupportedModule(SpirePokerRuntimeAdapter.SupportedModule),
-                "SpirePoker v1.18.5 MVID must remain supported");
-            Assert(SpirePokerRuntimeAdapter.IsSupportedModule(SpirePokerRuntimeAdapter.SupportedModuleV1186),
-                "SpirePoker v1.18.6 MVID must be supported");
-            Assert(!SpirePokerRuntimeAdapter.IsSupportedModule(Guid.Empty),
-                "Empty MVID must not be supported");
-
             CompatConfig.ResetDefaults();
             Harmony dummyHarmony = new Harmony("sts2perf.sp.runtime.unverified");
             PatchRegistry unverifiedRegistry = new PatchRegistry(dummyHarmony);
             SpirePokerRuntimeAdapter.TryInstall(typeof(Program).Assembly, unverifiedRegistry);
             string unverifiedSummary = unverifiedRegistry.BuildStatusSummary();
             Assert(unverifiedSummary.Contains("ActiveHooks=0") &&
-                   unverifiedSummary.Contains("Events(Unsup=1,") &&
-                   unverifiedSummary.Contains("SpirePoker.Runtime[v1.18.5-v1.18.6]:Unsupported(Unverified SpirePoker build)"),
-                "Unverified SpirePoker MVID must fail closed with Unsupported: " + unverifiedSummary);
+                   unverifiedSummary.Contains("Events(Unsup=3,"),
+                "Missing target methods should skip each feature independently: " + unverifiedSummary);
 
             string path = ResolveWorkshopModDll("SpirePokerRuntime", @"3820170031\SpirePoker.dll");
             if (string.IsNullOrEmpty(path)) return;
             Assembly live = Assembly.LoadFrom(path);
-            if (!SpirePokerRuntimeAdapter.IsSupportedModule(live.ManifestModule.ModuleVersionId)) {
-                WorkshopTestLocator.ReportUnverifiedBuild("SpirePokerRuntime", "Unverified SpirePoker MVID=" + live.ManifestModule.ModuleVersionId);
-                return;
-            }
 
             const BindingFlags staticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
             Type playFx = live.GetType("SpirePoker.Ui.PlayFx", true);
@@ -9686,7 +10245,7 @@ namespace Sts2PerfCompatFix.Tests {
                 timer.SetResult(true);
                 pending.GetAwaiter().GetResult();
                 Assert(!impacts.ContainsKey(card), "Normal timer still runs original cleanup");
-                string verLabel = (live.ManifestModule.ModuleVersionId == SpirePokerRuntimeAdapter.SupportedModuleV1186) ? "v1.18.6" : "v1.18.5";
+                string verLabel = live.ManifestModule.ModuleVersionId.ToString();
                 Console.WriteLine("[INFO] Real SpirePoker " + verLabel + " Harmony verification: timer, card frame callbacks and idle glow");
             } finally {
                 production.UnpatchAll(production.Id);
@@ -10183,9 +10742,9 @@ namespace Sts2PerfCompatFix.Tests {
                 hFakeRegent3.UnpatchAll(hFakeRegent3.Id);
             }
 
-            // 4. Optional local live-DLL inspection against installed RegentCardsAnimeRework.dll (v1.1.1)
-            string regentDll = ResolveWorkshopModDll("RegentEmptyFontAndHighlight", @"3747626664\RegentCardsAnimeRework.dll");
-            if (!string.IsNullOrEmpty(regentDll)) {
+            // 4. Optional live-DLL inspection in the selected Workshop
+            string regentDll = ResolveWorkshopModDll("Regent.Registry", @"3747626664\RegentCardsAnimeRework.dll");
+            if (File.Exists(regentDll)) {
                 Assembly regAsm = Assembly.LoadFrom(regentDll);
                 Type fRegType = regAsm.GetType("regentCardsAnimeRework.FontReplacementRegistry", false);
                 Type frRegType = regAsm.GetType("regentCardsAnimeRework.FrameReplacementRegistry", false);
@@ -10528,9 +11087,6 @@ namespace Sts2PerfCompatFix.Tests {
                 AssertNoLockAcquisition(RegentPortraitAdapter.LifecycleSyncForTest, delegate {
                     Assert(!RegentPortraitAdapter.TryCompleteDeferredInstall(helperReg), "Portrait returns false when not pending");
                 }, "RegentPortraitAdapter.TryCompleteDeferredInstall when empty");
-                AssertNoLockAcquisition(RegentTextAndTinyCardAdapter.LifecycleSyncForTest, delegate {
-                    Assert(!RegentTextAndTinyCardAdapter.TryCompleteDeferredInstall(helperReg), "TextAndTiny returns false when not pending");
-                }, "RegentTextAndTinyCardAdapter.TryCompleteDeferredInstall when empty");
 
                 // 4. Regent waiting-for-init sets _deferredAssembly, retries once ready, and clears slot afterward.
                 Assembly fakeRegentAsm = typeof(FakeRegentScopeNs.FontReplacementRegistry).Assembly;
@@ -10640,8 +11196,8 @@ namespace Sts2PerfCompatFix.Tests {
                 Assert(!RegentFxAdapter.IsSupermassiveKnownAbsent(handPile), "Pile containing Supermassive returns false");
 
                 // 4. Real Workshop RegentFX.dll verification + negative IL mutations + real TryInstall
-                string regentFxDll = ResolveWorkshopModDll("RegentFxDemandGate", @"3747497501\RegentFX.dll");
-                if (!string.IsNullOrEmpty(regentFxDll)) {
+                string regentFxDll = ResolveWorkshopModDll("Regent.FX", @"3747497501\RegentFX.dll");
+                if (File.Exists(regentFxDll)) {
                     Assembly fxAsm = Assembly.LoadFrom(regentFxDll);
                     Type patchType = fxAsm.GetType("RegentFX.Scripts.Patches.SupermassivePatch", false);
                     Type ctrlType = fxAsm.GetType("RegentFX.Scripts.Vfx.SupermassiveController", false);

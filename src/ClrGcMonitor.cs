@@ -4,6 +4,7 @@ using System.Diagnostics.Tracing;
 
 namespace Sts2PerfCompatFix {
     internal struct ClrGcFrameSnapshot {
+        public bool Active;
         public long Pause100Ns;
         public int PauseCount;
         public long MaxSinglePause100Ns;
@@ -46,6 +47,7 @@ namespace Sts2PerfCompatFix {
         private bool _disposed;
 
         private int _suspendDepth;
+        private bool _gcSuspension;
         private long _suspendStart100Ns;
 
         private long _accPause100Ns;
@@ -91,6 +93,12 @@ namespace Sts2PerfCompatFix {
             }
         }
 
+        // CoreCLR SUSPEND_FOR_GC and SUSPEND_FOR_GC_PREP. EventPipe's sampler also
+        // suspends the runtime (SuspendOther), which must not count as a GC pause.
+        internal static bool IsGcSuspension(int reason) {
+            return reason == 1 || reason == 6;
+        }
+
         protected override void OnEventWritten(EventWrittenEventArgs eventData) {
             if (eventData == null) return;
             int id = eventData.EventId;
@@ -103,13 +111,14 @@ namespace Sts2PerfCompatFix {
                 if (_disposed) return;
                 if (id == EventIdGcSuspendEeBeginV1) {
                     if (_suspendDepth == 0) {
+                        _gcSuspension = IsGcSuspension(ReadPayloadInt(eventData, 0, -1));
                         _suspendStart100Ns = event100Ns;
                     }
                     _suspendDepth++;
                 } else if (id == EventIdGcRestartEeEndV1) {
                     if (_suspendDepth > 0) {
                         _suspendDepth--;
-                        if (_suspendDepth == 0) {
+                        if (_suspendDepth == 0 && _gcSuspension) {
                             long dt = event100Ns - _suspendStart100Ns;
                             if (dt < 0L) dt = 0L;
                             _accPause100Ns += dt;
@@ -156,6 +165,7 @@ namespace Sts2PerfCompatFix {
         public ClrGcFrameSnapshot DrainFrame() {
             lock (_sync) {
                 ClrGcFrameSnapshot snap = new ClrGcFrameSnapshot {
+                    Active = _subscribed && !_disposed,
                     Pause100Ns = _accPause100Ns,
                     PauseCount = _accPauseCount,
                     MaxSinglePause100Ns = _accMaxSinglePause100Ns,

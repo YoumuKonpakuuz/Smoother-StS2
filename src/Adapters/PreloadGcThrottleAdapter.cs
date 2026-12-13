@@ -62,6 +62,9 @@ namespace Sts2PerfCompatFix {
         public long ForcedHeapCount;
         public long ForcedTimeoutCount;
         public long NormalRoomPassCount;
+        public long BackgroundRoomCount;
+        public long TimedRoomCount;
+        public double TimedRoomMs;
         public long OutsideFlowPassCount;
         public long UnattributedPassCount;
         public long ExtraInFlowPassCount;
@@ -280,31 +283,57 @@ namespace Sts2PerfCompatFix {
         }
     }
 
+    // The launch policy keeps a blocking full collection. A later ordinary room still
+    // requests its full GC but may let the workstation runtime perform it concurrently.
     public static class PreloadGcThrottleBridge {
+        // Updated only by the main thread at a verified, out-of-flow room call site.
+        internal static long TimedRooms, TotalRoomTicks, BackgroundRequests;
+
+        internal static bool CanUseBackground(long heap, long memoryLoad, long threshold,
+            bool server, System.Runtime.GCLatencyMode latency) {
+            return !server && latency == System.Runtime.GCLatencyMode.Interactive &&
+                heap > 0 && heap < PreloadGcThrottlePolicy.DefaultHeapFallbackBytes &&
+                // Compare like-for-like readings from the last collection.
+                // The runtime already accounts for the machine's memory budget.
+                memoryLoad > 0 && memoryLoad < threshold;
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static void HandlePreloadGc(int siteValue) {
-            PreloadGcDecision unused;
-            bool shouldCollect = PreloadGcThrottleAdapter.Policy.ShouldExecuteVanillaGc(
-                (PreloadGcSite)siteValue,
-                PreloadGcThrottleAdapter.GetCurrentCallerFlowId(),
-                Stopwatch.GetTimestamp(),
-                GC.GetTotalMemory(false),
-                Thread.CurrentThread.ManagedThreadId == Diagnostics.MainThreadId,
-                out unused
-            );
-            if (shouldCollect) {
+            bool main = Thread.CurrentThread.ManagedThreadId == Diagnostics.MainThreadId;
+            long heap = GC.GetTotalMemory(false);
+            long flow = PreloadGcThrottleAdapter.GetCurrentCallerFlowId();
+            PreloadGcDecision decision;
+            if (!PreloadGcThrottleAdapter.Policy.ShouldExecuteVanillaGc(
+                (PreloadGcSite)siteValue, flow, Stopwatch.GetTimestamp(), heap, main, out decision)) return;
+
+            if (!main || flow != 0 || (PreloadGcSite)siteValue != PreloadGcSite.Room ||
+                decision != PreloadGcDecision.PassOutsideFlow) {
+                GC.Collect();
+                return;
+            }
+
+            long start = Stopwatch.GetTimestamp();
+            GCMemoryInfo info = GC.GetGCMemoryInfo();
+            if (CanUseBackground(heap, info.MemoryLoadBytes, info.HighMemoryLoadThresholdBytes,
+                System.Runtime.GCSettings.IsServerGC, System.Runtime.GCSettings.LatencyMode)) {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, false, false);
+                BackgroundRequests++;
+            } else {
                 GC.Collect();
             }
+            TimedRooms++;
+            TotalRoomTicks += Stopwatch.GetTimestamp() - start;
         }
     }
 
     /// <summary>
-    /// B3-ii: Launch-flow-only PreloadManager GC.Collect() deduplication.
+    /// PreloadManager launch deduplication and ordinary room scheduling.
     /// Brackets NGame.StartRun and NGame.LoadRun (covering new game, save load, and QuickRestart)
     /// and replaces only the single verified GC.Collect() instruction inside PreloadManager.LoadRunAssets,
     /// LoadActAssets, and LoadRoomAssets async state machines. Guarantees at least 1 vanilla GC.Collect()
     /// per launch sequence, caps the launch window at 5.0s, falls back to vanilla at >= 256 MiB heap,
-    /// and leaves all normal rooms and regular combat entries 100% vanilla.
+    /// and preserves the full GC request on each ordinary room transition.
     /// </summary>
     internal static class PreloadGcThrottleAdapter {
         internal static readonly PreloadGcThrottlePolicy Policy = new PreloadGcThrottlePolicy(
@@ -429,7 +458,7 @@ namespace Sts2PerfCompatFix {
 
             if (ok) {
                 _installed = true;
-                _statusTag = "Active(LaunchFlowOnly)";
+                _statusTag = "Active(BackgroundRooms)";
             } else {
                 _installed = false;
                 _statusTag = "Failed(Rollback)";
@@ -686,10 +715,14 @@ namespace Sts2PerfCompatFix {
         }
 
         public static PreloadGcThrottleStats GetStatsSnapshot() {
-            return Policy.CopyCounters(
+            PreloadGcThrottleStats stats = Policy.CopyCounters(
                 _installed ? _statusTag : (_statusTag ?? "NotInstalled"),
                 Interlocked.Read(ref _transpilerApplyCount)
             );
+            stats.BackgroundRoomCount = PreloadGcThrottleBridge.BackgroundRequests;
+            stats.TimedRoomCount = PreloadGcThrottleBridge.TimedRooms;
+            stats.TimedRoomMs = PreloadGcThrottleBridge.TotalRoomTicks * (1000.0 / Stopwatch.Frequency);
+            return stats;
         }
     }
 }

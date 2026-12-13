@@ -32,7 +32,35 @@ namespace Sts2PerfCompatFix {
             get { return !_localizationHooked; }
         }
 
-        [ConfigSection("General")]
+        [ConfigSection("Recommended")]
+        [ConfigHoverTip(true)]
+        public static bool EnableSpineReadbackBypass { get; set; }
+
+        [ConfigHoverTip(true)]
+        public static bool EnableSharedVisualPreload { get; set; }
+
+        [ConfigButton("EnableRecommendedAction", Color = "#287A68")]
+        [ConfigVisibleIf("NeedsRecommended")]
+        [ConfigHoverTip(true)]
+        private void EnableRecommended() {
+            if (NeedsRecommended()) {
+                SetRecommended(true);
+                Save();
+            }
+        }
+
+        private static bool NeedsRecommended() {
+            return !EnableSpineReadbackBypass || !EnableSharedVisualPreload || !EnablePreloadGcThrottle;
+        }
+
+        // Shared by clean installs, the upgrade button and configuration recovery.
+        internal static void SetRecommended(bool enabled) {
+            EnableSpineReadbackBypass = enabled;
+            EnableSharedVisualPreload = enabled;
+            EnablePreloadGcThrottle = enabled;
+        }
+
+        [ConfigSection("General", CollapsedByDefault = true)]
         [ConfigHoverTip(true)]
         public static bool EnableHarmonyModuleCache { get; set; }
 
@@ -48,7 +76,16 @@ namespace Sts2PerfCompatFix {
         [ConfigHoverTip(true)]
         public static bool EnableRichTextSineFastPath { get; set; }
 
-        [ConfigSection("ModSpecific")]
+        [ConfigHoverTip(true)]
+        public static bool EnableProgressBackupText { get; set; }
+
+        [ConfigHoverTip(true)]
+        public static bool EnableCardLabelColors { get; set; }
+
+        [ConfigHoverTip(true)]
+        public static bool EnablePreloadGcThrottle { get; set; }
+
+        [ConfigSection("ModSpecific", CollapsedByDefault = true)]
         [ConfigHoverTip(true)]
         public static bool EnableSpirePokerOptimization { get; set; }
 
@@ -61,18 +98,11 @@ namespace Sts2PerfCompatFix {
         [ConfigHoverTip(true)]
         public static bool EnableRegentFxDemandGate { get; set; }
 
-        [ConfigSection("Experimental", CollapsedByDefault = true)]
         [ConfigHoverTip(true)]
-        public static bool EnableSharedVisualPreload { get; set; }
-
-        [ConfigHoverTip(true)]
-        public static bool EnableSpineReadbackBypass { get; set; }
+        public static bool EnableClaudeFoolOptimization { get; set; }
 
         [ConfigHoverTip(true)]
         public static bool EnableRunExternalPortraitWarmup { get; set; }
-
-        [ConfigHoverTip(true)]
-        public static bool EnablePreloadGcThrottle { get; set; }
 
         [ConfigSection("Diagnostics", CollapsedByDefault = true)]
         [ConfigHoverTip(true)]
@@ -110,6 +140,10 @@ namespace Sts2PerfCompatFix {
         public static bool EnableCombatPerfTelemetry { get; set; }
 
         static PerfModConfig() {
+            ApplyDefaults();
+        }
+
+        private static void ApplyDefaults() {
             EnableHarmonyModuleCache = true;
             EnableGodotStringNameAsciiFastPath = true;
             EnableSpineAutoPlayerAdapter = true;
@@ -117,14 +151,15 @@ namespace Sts2PerfCompatFix {
             EnableSpirePokerOptimization = true;
             EnableQuickRestartAdapter = true;
 
-            EnableSharedVisualPreload = false;
+            SetRecommended(true);
             EnableCombatHookCapacity = true;
             EnableRichTextSineFastPath = true;
-            EnableSpineReadbackBypass = false;
+            EnableProgressBackupText = true;
+            EnableCardLabelColors = true;
             EnableRegentFontLookup = true;
             EnableRegentFxDemandGate = true;
+            EnableClaudeFoolOptimization = true;
             EnableRunExternalPortraitWarmup = false;
-            EnablePreloadGcThrottle = false;
 
             EnableBasicDiagnostics = false;
             EnableDetailedHitchTrace = false;
@@ -143,28 +178,7 @@ namespace Sts2PerfCompatFix {
             _crashPreferenceInitialized = false;
             _crashPreferenceChanged = false;
 
-            EnableHarmonyModuleCache = true;
-            EnableGodotStringNameAsciiFastPath = true;
-            EnableSpineAutoPlayerAdapter = true;
-
-            EnableSpirePokerOptimization = true;
-            EnableQuickRestartAdapter = true;
-
-            EnableSharedVisualPreload = false;
-            EnableCombatHookCapacity = true;
-            EnableRichTextSineFastPath = true;
-            EnableSpineReadbackBypass = false;
-            EnableRegentFontLookup = true;
-            EnableRegentFxDemandGate = true;
-            EnableRunExternalPortraitWarmup = false;
-            EnablePreloadGcThrottle = false;
-
-            EnableBasicDiagnostics = false;
-            EnableDetailedHitchTrace = false;
-            EnableVanillaTelemetry = false;
-            EnableCombatSolverTelemetry = false;
-            EnableClrGcTelemetry = false;
-            EnableCombatPerfTelemetry = false;
+            ApplyDefaults();
         }
 
         public PerfModConfig() : base() {
@@ -213,7 +227,11 @@ namespace Sts2PerfCompatFix {
 
         internal static bool IsFatalMigrationFailure(string note) {
             if (string.IsNullOrEmpty(note)) return false;
-            return note.StartsWith("BackupFailed:", StringComparison.Ordinal) ||
+            return note == "EmptyFile" ||
+                   note == "CorruptNullDict" ||
+                   note.StartsWith("CorruptJson:", StringComparison.Ordinal) ||
+                   note.StartsWith("CorruptSubPrefs:", StringComparison.Ordinal) ||
+                   note.StartsWith("BackupFailed:", StringComparison.Ordinal) ||
                    note.StartsWith("SubPrefsWriteFailed:", StringComparison.Ordinal) ||
                    note.StartsWith("ConfigWriteFailed:", StringComparison.Ordinal) ||
                    note.StartsWith("ReadError:", StringComparison.Ordinal);
@@ -253,43 +271,16 @@ namespace Sts2PerfCompatFix {
             if (!string.IsNullOrEmpty(cfgPath)) {
                 subPrefsPath = GetBeta5SubPrefsPath(cfgPath);
 
-                string legNote;
-                if (MigrateLegacyUserConfigFile(cfgPath, nonOverwritingBackupCreator, out legNote)) {
+                if (MigrateUserConfigFile(cfgPath, subPrefsPath, nonOverwritingBackupCreator, ConfigMigrationScope.All, out migrationNote)) {
                     if (infoLog != null) {
-                        try { infoLog("[Sts2PerfCompatFix] Migrated legacy BaseLib config: " + legNote); } catch {}
-                    }
-                } else if (!string.IsNullOrEmpty(legNote) &&
-                           (legNote.IndexOf("Corrupt", StringComparison.Ordinal) >= 0 ||
-                            legNote.IndexOf("Failed", StringComparison.Ordinal) >= 0 ||
-                            legNote.IndexOf("ReadError", StringComparison.Ordinal) >= 0)) {
-                    if (warnLog != null) {
-                        try { warnLog("[Sts2PerfCompatFix] Legacy BaseLib config migration note: " + legNote); } catch {}
-                    }
-                }
-
-                if (IsFatalMigrationFailure(legNote)) {
-                    migrationNote = legNote;
-                    if (warnLog != null) {
-                        try {
-                            warnLog("[Sts2PerfCompatFix] Skipping BaseLib config registration/auto-save for this launch to preserve original config untouched (" + migrationNote + ").");
-                        } catch {}
-                    }
-                    TryApplyReadOnlyConfigFallback(cfgPath, subPrefsPath);
-                    CompatConfig.SetPreservedUserSubOptIns(_preservedSilOptIn, _preservedCardPileOptIn, _preservedCombatModSubsOptIn);
-                    SyncToCompatConfig("ReadOnlyFallback(MigrationFailed)");
-                    return false;
-                }
-
-                if (MigrateBeta5UserConfigFile(cfgPath, subPrefsPath, nonOverwritingBackupCreator, out migrationNote)) {
-                    if (infoLog != null) {
-                        try { infoLog("[Sts2PerfCompatFix] Migrated beta.5 BaseLib config: " + migrationNote); } catch {}
+                        try { infoLog("[Sts2PerfCompatFix] Migrated BaseLib config: " + migrationNote); } catch {}
                     }
                 } else if (!string.IsNullOrEmpty(migrationNote) &&
                            (migrationNote.IndexOf("Corrupt", StringComparison.Ordinal) >= 0 ||
                             migrationNote.IndexOf("Failed", StringComparison.Ordinal) >= 0 ||
                             migrationNote.IndexOf("ReadError", StringComparison.Ordinal) >= 0)) {
                     if (warnLog != null) {
-                        try { warnLog("[Sts2PerfCompatFix] Beta.5 BaseLib config migration note: " + migrationNote); } catch {}
+                        try { warnLog("[Sts2PerfCompatFix] BaseLib config migration note: " + migrationNote); } catch {}
                     }
                 }
 
@@ -299,6 +290,8 @@ namespace Sts2PerfCompatFix {
                             warnLog("[Sts2PerfCompatFix] Skipping BaseLib config registration/auto-save for this launch to preserve original config untouched (" + migrationNote + ").");
                         } catch {}
                     }
+                    // If a damaged file cannot be read, do not infer consent to the new defaults.
+                    SetRecommended(false);
                     TryApplyReadOnlyConfigFallback(cfgPath, subPrefsPath);
                     CompatConfig.SetPreservedUserSubOptIns(_preservedSilOptIn, _preservedCardPileOptIn, _preservedCombatModSubsOptIn);
                     SyncToCompatConfig("ReadOnlyFallback(MigrationFailed)");
@@ -351,6 +344,8 @@ namespace Sts2PerfCompatFix {
                 if (TryReadBoolKey(dict, "EnableSpineAutoPlayerAdapter", out b)) EnableSpineAutoPlayerAdapter = b;
                 if (TryReadBoolKey(dict, "EnableCombatHookCapacity", out b)) EnableCombatHookCapacity = b;
                 if (TryReadBoolKey(dict, "EnableRichTextSineFastPath", out b)) EnableRichTextSineFastPath = b;
+                if (TryReadBoolKey(dict, "EnableProgressBackupText", out b)) EnableProgressBackupText = b;
+                if (TryReadBoolKey(dict, "EnableCardLabelColors", out b)) EnableCardLabelColors = b;
                 if (TryReadBoolKey(dict, "EnableSpirePokerOptimization", out b)) {
                     EnableSpirePokerOptimization = b;
                 } else {
@@ -366,6 +361,7 @@ namespace Sts2PerfCompatFix {
                 if (TryReadBoolKey(dict, "EnableQuickRestartAdapter", out b)) EnableQuickRestartAdapter = b;
                 if (TryReadBoolKey(dict, "EnableRegentFontLookup", out b)) EnableRegentFontLookup = b;
                 if (TryReadBoolKey(dict, "EnableRegentFxDemandGate", out b)) EnableRegentFxDemandGate = b;
+                if (TryReadBoolKey(dict, "EnableClaudeFoolOptimization", out b)) EnableClaudeFoolOptimization = b;
                 if (TryReadBoolKey(dict, "EnableSharedVisualPreload", out b)) EnableSharedVisualPreload = b;
                 if (TryReadBoolKey(dict, "EnableSpineReadbackBypass", out b)) EnableSpineReadbackBypass = b;
                 if (TryReadBoolKey(dict, "EnableRunExternalPortraitWarmup", out b)) EnableRunExternalPortraitWarmup = b;
@@ -440,6 +436,12 @@ namespace Sts2PerfCompatFix {
             "EnableNecrobinderPortraitsAdapter"
         };
 
+        private enum ConfigMigrationScope {
+            LegacyOnly,
+            RetiredOnly,
+            All
+        }
+
         internal static bool MigrateBeta5UserConfigFile(string cfgPath, string subPrefsPath, out string note) {
             return MigrateBeta5UserConfigFile(cfgPath, subPrefsPath, null, out note);
         }
@@ -450,11 +452,21 @@ namespace Sts2PerfCompatFix {
             Func<string, string, bool> nonOverwritingBackupCreator,
             out string note
         ) {
-            note = "NoAction";
-            if (string.IsNullOrEmpty(cfgPath) || !File.Exists(cfgPath)) {
+            return MigrateUserConfigFile(cfgPath, subPrefsPath, nonOverwritingBackupCreator, ConfigMigrationScope.RetiredOnly, out note);
+        }
+
+        private static bool MigrateUserConfigFile(
+            string cfgPath,
+            string subPrefsPath,
+            Func<string, string, bool> nonOverwritingBackupCreator,
+            ConfigMigrationScope scope,
+            out string note
+        ) {
+            if (string.IsNullOrEmpty(cfgPath)) {
                 note = "MissingFile";
                 return false;
             }
+
             if (string.IsNullOrEmpty(subPrefsPath)) {
                 subPrefsPath = GetBeta5SubPrefsPath(cfgPath);
             }
@@ -462,7 +474,11 @@ namespace Sts2PerfCompatFix {
             byte[] rawBytes;
             string rawText;
             try {
-                rawBytes = File.ReadAllBytes(cfgPath);
+                rawBytes = ReadOptionalConfigBytes(cfgPath);
+                if (rawBytes == null) {
+                    note = "MissingFile";
+                    return false;
+                }
                 rawText = DecodeUtf8StripBom(rawBytes);
             } catch (Exception ex) {
                 note = "ReadError:" + ex.GetType().Name;
@@ -474,13 +490,15 @@ namespace Sts2PerfCompatFix {
                 return false;
             }
 
-            string bakPath = cfgPath + ".pre-beta5.bak";
+            string legacyBackup = cfgPath + ".bak";
+            string beta5Backup = cfgPath + ".pre-beta5.bak";
+            string corruptBackup = scope == ConfigMigrationScope.RetiredOnly ? beta5Backup : legacyBackup;
             Dictionary<string, string> dict;
             try {
                 dict = JsonSerializer.Deserialize<Dictionary<string, string>>(rawText);
             } catch (Exception ex) {
                 string corruptBakErr;
-                if (!TryCreateNonOverwritingBackup(cfgPath, bakPath, rawBytes.Length, nonOverwritingBackupCreator, out corruptBakErr)) {
+                if (!TryCreateNonOverwritingBackup(cfgPath, corruptBackup, rawBytes.Length, nonOverwritingBackupCreator, out corruptBakErr)) {
                     note = "BackupFailed:" + (corruptBakErr ?? "Unknown");
                     return false;
                 }
@@ -490,7 +508,7 @@ namespace Sts2PerfCompatFix {
 
             if (dict == null) {
                 string nullBakErr;
-                if (!TryCreateNonOverwritingBackup(cfgPath, bakPath, rawBytes.Length, nonOverwritingBackupCreator, out nullBakErr)) {
+                if (!TryCreateNonOverwritingBackup(cfgPath, corruptBackup, rawBytes.Length, nonOverwritingBackupCreator, out nullBakErr)) {
                     note = "BackupFailed:" + (nullBakErr ?? "Unknown");
                     return false;
                 }
@@ -498,97 +516,239 @@ namespace Sts2PerfCompatFix {
                 return false;
             }
 
+            string legacyNote = null;
+            bool hasLegacyKeys = scope != ConfigMigrationScope.RetiredOnly && TryMigrateLegacySplitKeys(dict, out legacyNote);
             List<string> keysToRemove = new List<string>();
-            for (int i = 0; i < Beta5GraduatedRetiredKeys.Length; i++) {
-                string foundKey;
-                string foundVal;
-                if (TryFindKeyIgnoreCase(dict, Beta5GraduatedRetiredKeys[i], out foundKey, out foundVal) && foundKey != null) {
-                    keysToRemove.Add(foundKey);
-                }
-            }
-            for (int i = 0; i < Beta7RetiredKeys.Length; i++) {
-                string foundKey;
-                string foundVal;
-                if (TryFindKeyIgnoreCase(dict, Beta7RetiredKeys[i], out foundKey, out foundVal) && foundKey != null) {
-                    keysToRemove.Add(foundKey);
-                }
-            }
-
             List<string> deferredOptIns = new List<string>();
-            for (int i = 0; i < Beta5DeferredRetiredKeys.Length; i++) {
-                string canonical = Beta5DeferredRetiredKeys[i];
-                string foundKey;
-                string foundVal;
-                if (TryFindKeyIgnoreCase(dict, canonical, out foundKey, out foundVal) && foundKey != null) {
-                    keysToRemove.Add(foundKey);
-                    bool parsedBool;
-                    if (CompatConfig.TryParseBool(foundVal, out parsedBool) && parsedBool) {
-                        deferredOptIns.Add(canonical);
-                    }
-                }
+            bool hasBeta5Keys = false;
+            bool hasBeta7Keys = false;
+            if (scope != ConfigMigrationScope.LegacyOnly) {
+                AddRetiredKeys(dict, Beta5GraduatedRetiredKeys, keysToRemove, null);
+                AddRetiredKeys(dict, Beta5DeferredRetiredKeys, keysToRemove, deferredOptIns);
+                int beta5Count = keysToRemove.Count;
+                AddRetiredKeys(dict, Beta7RetiredKeys, keysToRemove, null);
+                hasBeta5Keys = beta5Count > 0;
+                hasBeta7Keys = keysToRemove.Count > beta5Count;
             }
 
-            if (keysToRemove.Count == 0) {
-                note = "NoRetiredKeys";
+            if (!hasLegacyKeys && keysToRemove.Count == 0) {
+                note = scope == ConfigMigrationScope.LegacyOnly ? legacyNote : "NoRetiredKeys";
                 return false;
             }
 
-            // 1. Create a non-overwriting .pre-beta5.bak before mutating user config or sidecar.
-            // If backup creation fails, abort cleanly leaving the user config untouched.
+            string beta7Backup = null;
             string backupError;
-            if (!TryCreateNonOverwritingBackup(cfgPath, bakPath, rawBytes.Length, nonOverwritingBackupCreator, out backupError)) {
-                note = "BackupFailed:" + (backupError ?? "Unknown");
+            if (hasBeta7Keys && !TryCreateBeta7Backup(cfgPath, rawBytes, nonOverwritingBackupCreator, out beta7Backup, out backupError)) {
+                note = "BackupFailed:" + backupError;
+                return false;
+            }
+            if (hasLegacyKeys && !TryCreateNonOverwritingBackup(cfgPath, legacyBackup, rawBytes.Length, nonOverwritingBackupCreator, out backupError)) {
+                note = "BackupFailed:" + backupError;
+                return false;
+            }
+            if (hasBeta5Keys && !TryCreateNonOverwritingBackup(cfgPath, beta5Backup, rawBytes.Length, nonOverwritingBackupCreator, out backupError)) {
+                note = "BackupFailed:" + backupError;
                 return false;
             }
 
-            // 2. Preserve explicit True opt-ins for deferred sub-items in a separate sidecar so
-            // BaseLib cannot re-inject or reset them, without touching master toggles or local cfg overrides.
-            if (deferredOptIns.Count > 0 && !string.IsNullOrEmpty(subPrefsPath)) {
-                try {
-                    Dictionary<string, string> subPrefs = null;
-                    if (File.Exists(subPrefsPath)) {
-                        try {
-                            string existingSubRaw = DecodeUtf8StripBom(File.ReadAllBytes(subPrefsPath));
-                            if (!string.IsNullOrWhiteSpace(existingSubRaw)) {
-                                subPrefs = JsonSerializer.Deserialize<Dictionary<string, string>>(existingSubRaw);
-                            }
-                        } catch {
-                            subPrefs = null;
-                        }
-                    }
-                    if (subPrefs == null) {
-                        subPrefs = new Dictionary<string, string>(StringComparer.Ordinal);
-                    }
-                    for (int i = 0; i < deferredOptIns.Count; i++) {
-                        subPrefs[deferredOptIns[i]] = "True";
-                    }
-                    string subJson = JsonSerializer.Serialize(subPrefs, JsonWriteOptions);
-                    string subTmp = subPrefsPath + ".tmp";
-                    File.WriteAllText(subTmp, subJson, Utf8NoBom);
-                    File.Move(subTmp, subPrefsPath, true);
-                } catch (Exception ex) {
-                    note = "SubPrefsWriteFailed:" + ex.GetType().Name;
-                    return false;
-                }
-            }
-
-            // 3. Strip only retired beta.4 UI keys while keeping all existing master flags intact.
             for (int i = 0; i < keysToRemove.Count; i++) {
                 dict.Remove(keysToRemove[i]);
             }
 
-            try {
-                string updatedJson = JsonSerializer.Serialize(dict, JsonWriteOptions);
-                string tmpPath = cfgPath + ".beta5.tmp";
-                File.WriteAllText(tmpPath, updatedJson, Utf8NoBom);
-                File.Move(tmpPath, cfgPath, true);
-            } catch (Exception ex) {
-                note = "ConfigWriteFailed:" + ex.GetType().Name;
+            if (!TryCommitConfigMigration(cfgPath, rawBytes, dict, subPrefsPath, deferredOptIns, out note)) {
                 return false;
             }
 
-            note = "Beta5Migrated(Removed=" + keysToRemove.Count + ",PreservedOptIn=" + deferredOptIns.Count + ")";
+            if (keysToRemove.Count == 0) {
+                note = legacyNote;
+                return true;
+            }
+            string migration = hasBeta7Keys ? "Beta7Migrated" : "Beta5Migrated";
+            string backupNote = beta7Backup == null ? "" : ",Backup=" + Path.GetFileName(beta7Backup);
+            note = migration + "(Removed=" + keysToRemove.Count + ",PreservedOptIn=" + deferredOptIns.Count + backupNote + ")";
             return true;
+        }
+
+        private static void AddRetiredKeys(
+            Dictionary<string, string> config, string[] keys, List<string> removed, List<string> optedIn
+        ) {
+            for (int i = 0; i < keys.Length; i++) {
+                string actualKey;
+                string rawValue;
+                if (!TryFindKeyIgnoreCase(config, keys[i], out actualKey, out rawValue)) continue;
+                removed.Add(actualKey);
+                bool value;
+                if (optedIn != null && CompatConfig.TryParseBool(rawValue, out value) && value) optedIn.Add(keys[i]);
+            }
+        }
+
+        private static bool TryCreateBeta7Backup(
+            string cfgPath, byte[] original, Func<string, string, bool> overrideCreator,
+            out string backupPath, out string error
+        ) {
+            backupPath = null;
+            error = null;
+            try {
+                for (int i = 0; ; i++) {
+                    string suffix = i == 0 ? "" : "." + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    string candidate = cfgPath + ".pre-beta7" + suffix + ".bak";
+                    byte[] previous = ReadOptionalConfigBytes(candidate);
+                    if (previous != null) {
+                        if (!SameBytes(previous, original)) continue;
+                    } else {
+                        if (overrideCreator == null) {
+                            File.Copy(cfgPath, candidate, false);
+                        } else if (!overrideCreator(cfgPath, candidate)) {
+                            error = "OverrideRejected";
+                            return false;
+                        }
+                        if (!SameBytes(ReadOptionalConfigBytes(candidate), original)) {
+                            error = "BackupVerifyMismatch";
+                            return false;
+                        }
+                    }
+                    backupPath = candidate;
+                    return true;
+                }
+            } catch (Exception ex) {
+                error = ex.GetType().Name;
+                return false;
+            }
+        }
+
+        private static bool TryCommitConfigMigration(
+            string cfgPath, byte[] originalConfig, Dictionary<string, string> config,
+            string subPrefsPath, List<string> deferredOptIns, out string note
+        ) {
+            string configTemp = null;
+            string subPrefsTemp = null;
+            byte[] originalSubPrefs = null;
+            byte[] updatedSubPrefs = null;
+            try {
+                // Prepare the main file before touching the sidecar. A failed prepare leaves both files intact.
+                try {
+                    configTemp = StageConfigWrite(cfgPath, JsonSerializer.SerializeToUtf8Bytes(config, JsonWriteOptions));
+                } catch (Exception ex) {
+                    note = "ConfigWriteFailed:" + ex.GetType().Name;
+                    return false;
+                }
+
+                if (deferredOptIns.Count > 0) {
+                    try {
+                        originalSubPrefs = ReadOptionalConfigBytes(subPrefsPath);
+                        Dictionary<string, string> subPrefs = originalSubPrefs == null
+                            ? new Dictionary<string, string>(StringComparer.Ordinal)
+                            : JsonSerializer.Deserialize<Dictionary<string, string>>(DecodeUtf8StripBom(originalSubPrefs));
+                        if (subPrefs == null) {
+                            note = "CorruptSubPrefs:NullDict";
+                            return false;
+                        }
+
+                        bool changed = false;
+                        for (int i = 0; i < deferredOptIns.Count; i++) {
+                            string key = deferredOptIns[i];
+                            string existing;
+                            if (subPrefs.TryGetValue(key, out existing) && existing == "True") continue;
+                            subPrefs[key] = "True";
+                            changed = true;
+                        }
+                        if (changed) {
+                            updatedSubPrefs = JsonSerializer.SerializeToUtf8Bytes(subPrefs, JsonWriteOptions);
+                            subPrefsTemp = StageConfigWrite(subPrefsPath, updatedSubPrefs);
+                        }
+                    } catch (JsonException ex) {
+                        note = "CorruptSubPrefs:" + ex.GetType().Name;
+                        return false;
+                    } catch (Exception ex) {
+                        note = "SubPrefsWriteFailed:" + ex.GetType().Name;
+                        return false;
+                    }
+                }
+
+                bool subPrefsReplaced = false;
+                try {
+                    if (!SameBytes(ReadOptionalConfigBytes(cfgPath), originalConfig)) {
+                        note = "ConfigWriteFailed:SourceChanged";
+                        return false;
+                    }
+                    if (subPrefsTemp != null) {
+                        try {
+                            if (!SameBytes(ReadOptionalConfigBytes(subPrefsPath), originalSubPrefs)) {
+                                note = "SubPrefsWriteFailed:SourceChanged";
+                                return false;
+                            }
+                            File.Move(subPrefsTemp, subPrefsPath, originalSubPrefs != null);
+                            subPrefsReplaced = true;
+                        } catch (Exception ex) {
+                            note = "SubPrefsWriteFailed:" + ex.GetType().Name;
+                            return false;
+                        }
+                    }
+
+                    // Opt-ins must be durable before the old keys disappear from the main file.
+                    File.Move(configTemp, cfgPath, true);
+                } catch (Exception ex) {
+                    note = "ConfigWriteFailed:" + ex.GetType().Name;
+                    if (subPrefsReplaced) {
+                        string rollbackError = TryRestoreSubPrefs(subPrefsPath, originalSubPrefs, updatedSubPrefs);
+                        note += rollbackError == null ? ":SubPrefsRestored" : ":PartialCommit:" + rollbackError;
+                    }
+                    return false;
+                }
+            } finally {
+                DeleteMigrationTemp(configTemp);
+                DeleteMigrationTemp(subPrefsTemp);
+            }
+            note = null;
+            return true;
+        }
+
+        private static string TryRestoreSubPrefs(string path, byte[] original, byte[] written) {
+            string restoreTemp = null;
+            try {
+                if (original != null) restoreTemp = StageConfigWrite(path, original);
+                if (!SameBytes(ReadOptionalConfigBytes(path), written)) return "SubPrefsChanged";
+                if (restoreTemp != null) {
+                    File.Move(restoreTemp, path, true);
+                } else {
+                    File.Delete(path);
+                }
+                return null;
+            } catch (Exception ex) {
+                return ex.GetType().Name;
+            } finally {
+                DeleteMigrationTemp(restoreTemp);
+            }
+        }
+
+        private static byte[] ReadOptionalConfigBytes(string path) {
+            try { return File.ReadAllBytes(path); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+
+        private static bool SameBytes(byte[] left, byte[] right) {
+            if (left == null || right == null) return left == right;
+            return new ReadOnlySpan<byte>(left).SequenceEqual(new ReadOnlySpan<byte>(right));
+        }
+
+        private static string StageConfigWrite(string path, byte[] bytes) {
+            string tempPath = path + ".migration-" + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                using (FileStream stream = new FileStream(tempPath, FileMode.CreateNew, System.IO.FileAccess.Write, FileShare.None)) {
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
+                return tempPath;
+            } catch {
+                DeleteMigrationTemp(tempPath);
+                throw;
+            }
+        }
+
+        private static void DeleteMigrationTemp(string path) {
+            if (path == null) return;
+            try { File.Delete(path); } catch {}
         }
 
         private static bool TryCreateNonOverwritingBackup(
@@ -672,10 +832,7 @@ namespace Sts2PerfCompatFix {
             return null;
         }
 
-        /// <summary>
-        /// Migrates legacy split SpirePoker config keys (EnableSpirePokerFxWarmup / EnableSpirePokerAdapter)
-        /// into EnableSpirePokerOptimization before BaseLib constructs and auto-resaves ModConfig.
-        /// </summary>
+        /// <summary>Migrates the legacy split SpirePoker keys without retiring the newer UI keys.</summary>
         internal static bool MigrateLegacyUserConfigFile(string cfgPath, out string note) {
             return MigrateLegacyUserConfigFile(cfgPath, null, out note);
         }
@@ -685,51 +842,10 @@ namespace Sts2PerfCompatFix {
             Func<string, string, bool> nonOverwritingBackupCreator,
             out string note
         ) {
-            note = "NoAction";
-            if (string.IsNullOrEmpty(cfgPath) || !File.Exists(cfgPath)) {
-                note = "MissingFile";
-                return false;
-            }
+            return MigrateUserConfigFile(cfgPath, null, nonOverwritingBackupCreator, ConfigMigrationScope.LegacyOnly, out note);
+        }
 
-            byte[] rawBytes;
-            string raw;
-            try {
-                rawBytes = File.ReadAllBytes(cfgPath);
-                raw = DecodeUtf8StripBom(rawBytes);
-            } catch (Exception ex) {
-                note = "ReadError:" + ex.GetType().Name;
-                return false;
-            }
-
-            if (string.IsNullOrWhiteSpace(raw)) {
-                note = "EmptyFile";
-                return false;
-            }
-
-            string bakPath = cfgPath + ".bak";
-            Dictionary<string, string> dict;
-            try {
-                dict = JsonSerializer.Deserialize<Dictionary<string, string>>(raw);
-            } catch (Exception ex) {
-                string corruptBakErr;
-                if (!TryCreateNonOverwritingBackup(cfgPath, bakPath, rawBytes.Length, nonOverwritingBackupCreator, out corruptBakErr)) {
-                    note = "BackupFailed:" + (corruptBakErr ?? "Unknown");
-                    return false;
-                }
-                note = "CorruptJson:" + ex.GetType().Name;
-                return false;
-            }
-
-            if (dict == null) {
-                string nullBakErr;
-                if (!TryCreateNonOverwritingBackup(cfgPath, bakPath, rawBytes.Length, nonOverwritingBackupCreator, out nullBakErr)) {
-                    note = "BackupFailed:" + (nullBakErr ?? "Unknown");
-                    return false;
-                }
-                note = "CorruptNullDict";
-                return false;
-            }
-
+        private static bool TryMigrateLegacySplitKeys(Dictionary<string, string> dict, out string note) {
             string newKeyFound;
             string newValStr;
             bool hasNew = TryFindKeyIgnoreCase(dict, "EnableSpirePokerOptimization", out newKeyFound, out newValStr);
@@ -777,12 +893,6 @@ namespace Sts2PerfCompatFix {
             // fails closed to False with backup preserved rather than silently enabling.
             bool migratedValue = !explicitFalse && !hasInvalid;
 
-            string backupError;
-            if (!TryCreateNonOverwritingBackup(cfgPath, bakPath, rawBytes.Length, nonOverwritingBackupCreator, out backupError)) {
-                note = "BackupFailed:" + (backupError ?? "Unknown");
-                return false;
-            }
-
             if (hasNew && newKeyFound != null && !string.Equals(newKeyFound, "EnableSpirePokerOptimization", StringComparison.Ordinal)) {
                 dict.Remove(newKeyFound);
             }
@@ -793,16 +903,6 @@ namespace Sts2PerfCompatFix {
                 dict.Remove(adaptKey);
             }
             dict["EnableSpirePokerOptimization"] = migratedValue ? "True" : "False";
-
-            try {
-                string updatedJson = JsonSerializer.Serialize(dict, JsonWriteOptions);
-                string tmpPath = cfgPath + ".tmp";
-                File.WriteAllText(tmpPath, updatedJson, Utf8NoBom);
-                File.Move(tmpPath, cfgPath, true);
-            } catch (Exception ex) {
-                note = "ConfigWriteFailed:" + ex.GetType().Name;
-                return false;
-            }
 
             note = explicitFalse ? "ExplicitFalsePreserved" : (hasInvalid ? "CorruptLegacyFailClosed" : "MigratedTrue");
             return true;
@@ -877,18 +977,23 @@ namespace Sts2PerfCompatFix {
                 EnableVanillaTelemetry,
                 EnableCombatSolverTelemetry,
                 EnableClrGcTelemetry,
-                EnableCombatPerfTelemetry
+                EnableCombatPerfTelemetry,
+                EnableClaudeFoolOptimization,
+                EnableProgressBackupText,
+                EnableCardLabelColors
             );
         }
 
         public override void SetupConfigUI(Control optionContainer) {
             InjectLocalizedStringsSafe(true);
             base.SetupConfigUI(optionContainer);
-            var status = new Label { Name = "Sts2CrashDiagnosticsStatus" };
+            var status = new Label { Name = "Sts2CrashDiagnosticsStatus", Visible = false };
             string language = ResolveLanguageBucket(LocManager.Instance == null ? null : LocManager.Instance.Language);
             Action update = delegate {
                 if (!GodotObject.IsInstanceValid(status) || !status.IsInsideTree() || status.IsQueuedForDeletion()) return;
-                status.Text = CrashStatusText(language, CrashDiagnostics.Status);
+                string state = CrashDiagnostics.Status;
+                status.Visible = EnableCrashDiagnostics || state != "Off";
+                if (status.Visible) status.Text = CrashStatusText(language, state);
             };
             Callable deferredUpdate = Callable.From(update);
             Action changed = delegate {
@@ -896,10 +1001,10 @@ namespace Sts2PerfCompatFix {
                 else deferredUpdate.CallDeferred();
             };
             status.TreeExiting += delegate { CrashDiagnostics.StateChanged -= changed; };
+            status.TreeEntered += update;
             optionContainer.AddChild(status);
             optionContainer.MoveChild(status, 0);
             CrashDiagnostics.StateChanged += changed;
-            update();
         }
 
         private static string CrashStatusText(string language, string state) {
@@ -937,7 +1042,8 @@ namespace Sts2PerfCompatFix {
                     force,
                     delegate { return lm.GetTable("settings_ui"); },
                     delegate(object t) {
-                        Dictionary<string, string> entries = BuildLocalizedEntries(prefix, lang);
+                        bool spineInactive = force && EnableSpineReadbackBypass && !SpinePtrcallPoc.IsVerifiedBypassActive;
+                        Dictionary<string, string> entries = BuildLocalizedEntries(prefix, lang, spineInactive);
                         ((LocTable)t).MergeWith(entries);
                     },
                     ref lastRef,
@@ -986,7 +1092,7 @@ namespace Sts2PerfCompatFix {
             return "eng";
         }
 
-        internal static Dictionary<string, string> BuildLocalizedEntries(string prefix, string lang) {
+        internal static Dictionary<string, string> BuildLocalizedEntries(string prefix, string lang, bool spineInactive = false) {
             string pfx = prefix ?? string.Empty;
             string bucket = ResolveLanguageBucket(lang);
             Dictionary<string, string> entries = new Dictionary<string, string>(80);
@@ -996,25 +1102,39 @@ namespace Sts2PerfCompatFix {
                 entries[trimmed + ".mod_title"] = Loc(bucket, "综合模组优化", "綜合模組優化", "STS2 Perf & Compat Fix");
             }
 
+            AddSection(entries, pfx, "Recommended", Loc(bucket,
+                "日常推荐（修改后重启游戏）",
+                "日常推薦（變更後重新啟動遊戲）",
+                "Recommended (restart after changes)"));
+
             AddSection(entries, pfx, "General", Loc(bucket,
-                "通用底层优化（默认开启）",
-                "通用底層優化（預設開啟）",
-                "General Optimizations (Default ON)"));
+                "高级 · 性能细节",
+                "進階 · 效能細節",
+                "Advanced performance"));
 
             AddSection(entries, pfx, "ModSpecific", Loc(bucket,
-                "指定 Mod 专项优化（默认开启，无对应 Mod 自动跳过）",
-                "指定 Mod 專項優化（預設開啟，無對應 Mod 自動略過）",
-                "Mod-Specific Optimizations (Default ON, Auto-Skipped If Missing)"));
-
-            AddSection(entries, pfx, "Experimental", Loc(bucket,
-                "实验性优化（默认关闭，按需试用）",
-                "實驗性優化（預設關閉，按需試用）",
-                "Experimental Optimizations (Default OFF)"));
+                "高级 · 模组兼容",
+                "進階 · 模組相容",
+                "Mod compatibility"));
 
             AddSection(entries, pfx, "Diagnostics", Loc(bucket,
-                "故障排查与日志（默认关闭，无特殊情况不建议开启）",
-                "故障排查與日誌（預設關閉，無特殊情況不建議開啟）",
-                "Troubleshooting and Logs (Default OFF, Only When Needed)"));
+                "排查问题与日志",
+                "疑難排解與日誌",
+                "Troubleshooting"));
+
+            AddOption(entries, pfx, "EnableRecommended",
+                Loc(bucket,
+                    "应用推荐设置",
+                    "套用建議設定",
+                    "Apply recommended settings"),
+                Loc(bucket,
+                    "同时开启动画优化、提前加载战斗资源和合并重复的内存回收。保留其他设置，重启游戏后生效。",
+                    "同時開啟動畫最佳化、提前載入戰鬥資源和合併重複的記憶體回收。保留其他設定，重新啟動遊戲後生效。",
+                    "Enables smoother animations, combat asset preloading and fewer repeated collections. Keeps all other settings. (Restart required)"));
+            AddSection(entries, pfx, "EnableRecommendedAction", Loc(bucket,
+                "一键启用",
+                "一鍵開啟",
+                "Enable"));
 
             AddOption(entries, pfx, "EnableHarmonyModuleCache",
                 Loc(bucket,
@@ -1022,9 +1142,9 @@ namespace Sts2PerfCompatFix {
                     "快取 Mod 歸屬",
                     "Cache Mod Ownership"),
                 Loc(bucket,
-                    "缓存已加载模组的位置信息，减少运行期间重复查找代码归属的开销。（修改后需重启游戏生效）",
-                    "快取已載入模組的位置資訊，減少執行期間重複查找程式碼歸屬的開銷。（修改後需重啟遊戲生效）",
-                    "Caches loaded module locations to reduce repeated code ownership lookups. (Restart required)"));
+                    "缓存模组代码的位置，减少商人皮肤重复查找换肤组件的开销。（修改后需重启游戏生效）",
+                    "快取模組程式碼的位置，減少商人造型重複尋找換裝元件的開銷。（修改後需重啟遊戲生效）",
+                    "Caches module locations and repeated merchant skin provider lookups. (Restart required)"));
 
             AddOption(entries, pfx, "EnableGodotStringNameAsciiFastPath",
                 Loc(bucket,
@@ -1038,13 +1158,13 @@ namespace Sts2PerfCompatFix {
 
             AddOption(entries, pfx, "EnableSpineAutoPlayerAdapter",
                 Loc(bucket,
-                    "角色 Spine 多动画待机兜底兼容",
-                    "角色 Spine 多動畫待機備援相容",
-                    "Spine Multi-Animation Idle Fallback"),
+                    "动画和皮肤兼容修复",
+                    "動畫與造型相容修復",
+                    "Animation and skin compatibility"),
                 Loc(bucket,
-                    "当原版或模组使用默认 Spine 播放组件且骨骼包含多套动画时，优先回退到待机动画，减少缺省动作报错。（修改后需重启游戏生效）",
-                    "當原版或模組使用預設 Spine 播放元件且骨骼包含多套動畫時，優先回退至待機動畫，減少缺省動作報錯。（修改後需重啟遊戲生效）",
-                    "Prefers an idle fallback for multi-animation skeletons using the default Spine player, reducing missing-animation errors. (Restart required)"));
+                    "为缺少默认动作的骨骼选择待机动画，并兼容部分使用旧版动画接口的皮肤，避免选角时反复报错。重启游戏后生效。",
+                    "為缺少預設動作的骨骼選擇待機動畫，並相容部分使用舊版動畫介面的造型，避免選角時反覆報錯。重新啟動遊戲後生效。",
+                    "Selects an idle animation when the default is missing. Also repairs supported input handlers in skins built for an older animation API. (Restart required)"));
 
             AddOption(entries, pfx, "EnableSpirePokerOptimization",
                 Loc(bucket,
@@ -1052,9 +1172,9 @@ namespace Sts2PerfCompatFix {
                     "星之符文（SpirePoker）卡頓優化",
                     "SpirePoker Performance Optimization"),
                 Loc(bucket,
-                    "整合特效与 v3 卡框资源预热、界面扫描节流、高频 UI 固定名称缓存、轮廓遮罩快路径与 SpirePoker.log 独立后台异步写盘（队列满、单条过大、写盘异常、退出排空超时或进程硬崩时可能丢失末尾日志，不影响游戏存档）；各子项可通过模组目录本地配置（优先）或 STS2_* 环境变量单独关闭。未安装 SpirePoker 时自动跳过。（修改后需重启游戏生效）",
-                    "整合特效與 v3 卡框資源預熱、介面掃描節流、高頻 UI 固定名稱快取、輪廓遮罩快路徑與 SpirePoker.log 獨立背景非同步寫入（佇列滿、單筆過大、寫入異常、結束排空逾時或處理程序當機時可能遺失末尾日誌，不影響遊戲存檔）；各子項可透過模組目錄本機設定（優先）或 STS2_* 環境變數單獨關閉。未安裝 SpirePoker 時自動略過。（修改後需重啟遊戲生效）",
-                    "Combines VFX and v3 card-frame pre-warming, UI scan throttling, fixed literal caching, silhouette mask fast-path, and background async writing for SpirePoker.log (entries may be dropped on queue full, oversized lines, I/O fault, drain timeout, or hard crash; saves unaffected). Individual sub-items obey local mod-dir config (higher priority) or STS2_* env overrides. Skipped if SpirePoker is not installed. (Restart required)"));
+                    "提前加载卡框和特效，减少重复刷新。SpirePoker.log 改为后台写入，繁忙或异常退出时可能丢失部分日志。存档不受影响。未启用对应模组时自动跳过。重启游戏后生效。",
+                    "提前載入卡框和特效，減少重複更新。SpirePoker.log 改為背景寫入，忙碌或異常結束時可能遺失部分日誌。存檔不受影響。未啟用對應模組時自動略過。重新啟動遊戲後生效。",
+                    "Preloads frames and effects, reduces repeated refreshes and writes SpirePoker.log in the background. Some log entries may be dropped under load or on failure. Saves are unaffected. Only applies to SpirePoker. Restart required."));
 
             AddOption(entries, pfx, "EnableQuickRestartAdapter",
                 Loc(bucket,
@@ -1068,23 +1188,23 @@ namespace Sts2PerfCompatFix {
 
             AddOption(entries, pfx, "EnableSharedVisualPreload",
                 Loc(bucket,
-                    "公共战斗卡面异步预读",
-                    "公共戰鬥卡面非同步預讀",
-                    "Shared Combat Card Art Preload"),
+                    "提前加载战斗资源",
+                    "提前載入戰鬥資源",
+                    "Preload combat assets"),
                 Loc(bucket,
-                    "提前加载通过公共接口提供的战斗卡面，尝试减少首次显示的等待；可能增加资源缓存占用，不包含人物皮肤、骨架动画或自定义特效。（修改后需重启游戏生效）",
-                    "提前載入透過公共介面提供的戰鬥卡面，嘗試減少首次顯示的等待；可能增加資源快取占用，不包含人物造型、骨架動畫或自訂特效。（修改後需重啟遊戲生效）",
-                    "Preloads combat card art exposed through shared APIs to reduce first-display waits. May use more cache memory; excludes character skins, skeleton animations and custom VFX. (Restart required)"));
+                    "在开局和过场提前加载可识别的卡图、标题字体和共用演出资源，减少战斗中第一次显示时的停顿。可能延长开局等待并占用更多内存。重启游戏后生效。",
+                    "在開局和轉場提前載入可辨識的卡圖、標題字型和共用演出資源，減少戰鬥中首次顯示時的停頓。可能延長開局等待並占用更多記憶體。重新啟動遊戲後生效。",
+                    "Loads supported card art, title fonts and shared effects before they first appear in combat. Starting a run can take longer and use more memory. (Restart required)"));
 
             AddOption(entries, pfx, "EnableCombatHookCapacity",
                 Loc(bucket,
-                    "战斗与输入分配优化",
-                    "戰鬥與輸入配置最佳化",
-                    "Combat & Input Allocation Optimizations"),
+                    "战斗分配优化",
+                    "戰鬥配置最佳化",
+                    "Combat Allocation Optimizations"),
                 Loc(bucket,
-                    "统筹战斗事件监听器容量、战斗玩家快照、手柄输入缓存、卡牌所在牌堆快路径与模组钩子订阅者快路径；各子项可通过模组目录本地配置（优先）或 STS2_* 环境变量单独关闭。（修改后需重启游戏生效）",
-                    "統籌戰鬥事件監聽器容量、戰鬥玩家快照、控制器輸入快取、卡牌所在牌堆快路徑與模組掛鉤訂閱者快路徑；各子項可透過模組目錄本機設定（優先）或 STS2_* 環境變數單獨關閉。（修改后需重啟遊戲生效）",
-                    "Consolidates combat listener capacity, combat player snapshot building, controller input polling cache, card-pile fast-path, and mod-subscriber fast-path. Individual sub-items obey local mod-dir config (higher priority) or STS2_* env overrides. (Restart required)"));
+                    "减少出牌和回收卡牌时的重复查找与临时内存分配。若遇到战斗事件异常，可关闭此项并重启游戏。",
+                    "減少出牌和回收卡牌時的重複查找與暫時記憶體配置。若遇到戰鬥事件異常，可關閉此項並重新啟動遊戲。",
+                    "Reduces repeated lookups and temporary allocations when playing and recycling cards. Turn it off if combat events misbehave. Restart required."));
 
             AddOption(entries, pfx, "EnableRegentFontLookup",
                 Loc(bucket,
@@ -1092,9 +1212,16 @@ namespace Sts2PerfCompatFix {
                     "儲君卡面重製（RegentCardsAnimeRework）卡頓優化",
                     "RegentCardsAnimeRework Performance Optimization"),
                 Loc(bucket,
-                    "收窄储君卡面模组在未登记/未配置卡牌上的字体、高亮、卡图/动画、文案与小卡配色重算并优化字体查找，保留登记卡效果与池化复用；未安装对应模组时自动跳过。（修改后需重启游戏生效）",
-                    "收窄儲君卡面模組在未登記/未設定卡牌上的字型、高亮、卡圖/動畫、文案與小卡配色重算並最佳化字型查找，保留登記卡效果與池化重用；未安裝對應模組時自動略過。（修改後需重啟遊戲生效）",
-                    "Scopes RegentCardsAnimeRework font, highlight, portrait/animation, text, and tiny-card callbacks to active entries and optimizes font-control lookup while preserving registered visuals and pooling; skipped if not installed. (Restart required)"));
+                    "只为有重制效果的卡牌刷新字体、插图和动画，减少其他卡牌的重复计算。未启用对应模组时自动跳过。重启游戏后生效。",
+                    "只為有重製效果的卡牌更新字型、插圖和動畫，減少其他卡牌的重複計算。未啟用對應模組時自動略過。重新啟動遊戲後生效。",
+                    "Skips repeated font, art and animation work for cards without a custom rework. Only applies to RegentCardsAnimeRework. Restart required."));
+
+            AddOption(entries, pfx, "EnableClaudeFoolOptimization",
+                Loc(bucket, "愚者皮肤（ClaudeFool）优化", "愚者造型（ClaudeFool）最佳化", "ClaudeFool Skin Optimization"),
+                Loc(bucket,
+                    "单人使用愚者时随开局加载动作图集，减少每场进战的停顿。图集会更早占用显存。兼容版本中优先准备常用动作，分散后续预计算。王冠提示缺字时使用游戏中文字体，字形可能略有变化。重启后生效。",
+                    "單人使用愚者時隨開局載入動作圖集，減少每場進入戰鬥的停頓。圖集會較早占用顯示記憶體。相容版本中優先準備常用動作，分散後續預先計算。王冠提示缺字時使用遊戲中文字型，字形可能略有變化。重啟後生效。",
+                    "Loads the solo Fool's action textures at run start to reduce stalls in each battle. Video memory is used earlier. Spaces out idle preparation after priority poses in supported skins. Missing Chinese glyphs in crown tips use the game's font and may look different. Restart required."));
 
             AddOption(entries, pfx, "EnableRegentFxDemandGate",
                 Loc(bucket,
@@ -1105,6 +1232,23 @@ namespace Sts2PerfCompatFix {
                     "单人战斗中仅在牌堆出现「万象辉星」时才创建对应特效控制器，减少无关战斗的卡顿与资源初始化；未安装 RegentFX 时自动跳过。（修改后需重启游戏生效）",
                     "單人戰鬥中僅在牌堆出現「萬象輝星」時才建立對應特效控制器，減少無關戰鬥的卡頓與資源初始化；未安裝 RegentFX 時自動略過。（修改後需重啟遊戲生效）",
                     "Defers creating RegentFX's Supermassive VFX controller in singleplayer until Supermassive is present in combat piles, reducing unrelated combat hitches. Skipped if RegentFX is not installed. (Restart required)"));
+
+            AddOption(entries, pfx, "EnableProgressBackupText",
+                Loc(bucket, "加快进度备份的文本读取", "加快進度備份的文字讀取", "Read Progress Text Faster During Backup"),
+                Loc(bucket,
+                    "为较大的纯 ASCII 进度文件加快文本解码。游戏仍按原流程校验、备份和写入。重启后生效。",
+                    "為較大的純 ASCII 進度檔加快文字解碼。遊戲仍按原流程驗證、備份和寫入。重啟後生效。",
+                    "Speeds up decoding for large ASCII progress files. The game handles validation, backups and writes as usual. Restart required."));
+
+            AddOption(entries, pfx, "EnableCardLabelColors",
+                Loc(bucket,
+                    "减少重复排版和上色",
+                    "減少重複排版和上色",
+                    "Reuse text measurements and colors"),
+                Loc(bucket,
+                    "复用同一帧中相同文字的字号判断，跳过手牌名称和费用的重复上色。若出现字号或颜色异常，可关闭此项并重启游戏。",
+                    "重用同一影格中相同文字的字級判斷，略過手牌名稱和費用的重複上色。若出現字級或顏色異常，可關閉此項並重新啟動遊戲。",
+                    "Reuses matching font-size checks within a frame and avoids redundant title and cost color updates. Disable if text size or colors look incorrect. (Restart required)"));
 
             AddOption(entries, pfx, "EnableRichTextSineFastPath",
                 Loc(bucket,
@@ -1117,34 +1261,37 @@ namespace Sts2PerfCompatFix {
                     "Reduces per-glyph temporary allocations in RichTextSine wave text effects while preserving wave motion, color, and visibility. (Restart required)"));
 
             AddOption(entries, pfx, "EnableSpineReadbackBypass",
+                spineInactive ? Loc(bucket,
+                    "减少动画卡顿（Spine 本次未生效）",
+                    "減少動畫卡頓（Spine 本次未生效）",
+                    "Smoother animations (Spine inactive this session)") : Loc(bucket,
+                    "减少动画卡顿（Spine）",
+                    "減少動畫卡頓（Spine）",
+                    "Smoother animations (Spine)"),
                 Loc(bucket,
-                    "Spine 渲染去回读优化（实验性）",
-                    "Spine 渲染去回讀最佳化（實驗性）",
-                    "Spine Mesh Readback Bypass (Experimental)"),
-                Loc(bucket,
-                    "跳过原版 Spine 角色网格更新时的多余 GPU 同步回读，缓解多骨骼战斗掉帧；仅在当前构建已验证的 Windows x64 游戏 EXE 与原版 Spine 组合上启用，校验不匹配时自动跳过，开启后会增加约 0.6 秒启动校验时间。（修改后需重启游戏生效）",
-                    "略過原版 Spine 角色網格更新時的多餘 GPU 同步回讀，緩解多骨骼戰鬥掉幀；僅在目前建置已驗證的 Windows x64 遊戲 EXE 與原版 Spine 組合上啟用，校驗不符時自動略過，開啟後會增加約 0.6 秒啟動校驗時間。（修改後需重啟遊戲生效）",
-                    "Bypasses redundant GPU readback during Spine mesh updates to reduce combat frame spikes. Enabled only on the verified Windows x64 game EXE and official Spine build for this release (auto-skipped if mismatched); adds ~0.6s startup integrity check. (Restart required)"));
+                    "减少骨骼动画和抽牌时的显卡等待，保留原有动画。启动时会核对游戏和 Spine 版本，不匹配就自动跳过。若动画显示异常，可关闭此项并重启游戏。",
+                    "減少骨骼動畫和抽牌時的顯示卡等待，保留原有動畫。啟動時會核對遊戲和 Spine 版本，不符就自動略過。若動畫顯示異常，可關閉此項並重新啟動遊戲。",
+                    "Reduces GPU readbacks during skeletal animation and card draws. Runs on verified game and Spine builds only. If animations look wrong, disable this option. (Restart required)"));
 
             AddOption(entries, pfx, "EnableRunExternalPortraitWarmup",
                 Loc(bucket,
-                    "本局外置立绘包后台预热（实验性）",
-                    "本局外置立繪包背景預熱（實驗性）",
-                    "Run External Portrait Pack Warmup (Experimental)"),
+                    "额外缓存外置立绘包",
+                    "額外快取外部立繪包",
+                    "Cache external portrait packs"),
                 Loc(bucket,
-                    "开局后在后台分帧预热当前局已核验模组（Silent / Necrobinder 立绘包）的卡池外置立绘并整局持有，减少战后选牌、商店与衍生新卡的首次解码卡顿；存在未知立绘重定向补丁时自动跳过。（修改后需重启游戏生效）",
-                    "開局後在背景分影格預熱當前局已核驗模組（Silent / Necrobinder 立繪包）的卡池外置立繪並整局持有，減少戰後選牌、商店與衍生新卡的首次解碼卡頓；存在未知立繪重新導向補丁時自動略過。（修改後需重啟遊戲生效）",
-                    "Background-warms verified external card portrait packs (Silent / Necrobinder) across the run pool and holds references until returning to main menu, reducing reward/shop/generated card hitches; skipped if unknown portrait patches exist. (Restart required)"));
+                    "为支持的猎手、亡灵契约师立绘包提前加载更多卡图，整局占用额外内存。未安装匹配的立绘包时自动跳过。重启游戏后生效。",
+                    "為支援的獵手、亡靈契約師立繪包提前載入更多卡圖，整局占用額外記憶體。未安裝相符的立繪包時自動略過。重新啟動遊戲後生效。",
+                    "Loads more card art from supported Silent and Necrobinder packs. Uses extra memory until the run ends. Skips missing or unsupported packs. (Restart required)"));
 
             AddOption(entries, pfx, "EnablePreloadGcThrottle",
                 Loc(bucket,
-                    "开局与重开冗余 GC 去重（实验性）",
-                    "開局與重開冗餘 GC 去重（實驗性）",
-                    "Run Launch Preload GC Deduplication (Experimental)"),
+                    "合并重复的内存回收",
+                    "合併重複的記憶體回收",
+                    "Reduce repeated memory cleanup"),
                 Loc(bucket,
-                    "在开局、读档或重开短流程内合并预加载阶段连续触发的重复强制 GC.Collect，保留至少一次完整回收；普通房间与常规进战完全保留原版回收行为。（修改后需重启游戏生效）",
-                    "在開局、讀檔或重開短流程內合併預載入階段連續觸發的重複強制 GC.Collect，保留至少一次完整回收；普通房間與常規進戰完全保留原版回收行為。（修改后需重啟遊戲生效）",
-                    "Deduplicates repeated forced GC.Collect calls within the run launch/load/restart preload sequence while guaranteeing at least one full collection; normal rooms and regular combat entries keep vanilla collection. (Restart required)"));
+                    "减少开局、读档和重开时连续清理内存的次数。保留一次完整回收，内存紧张时沿用游戏原有策略。重启游戏后生效。",
+                    "減少開局、讀檔和重新開始時連續清理記憶體的次數。保留一次完整回收，記憶體不足時沿用遊戲原有策略。重新啟動遊戲後生效。",
+                    "Combines redundant collections at run start, load and restart while keeping a full collection. Keeps normal cleanup under memory pressure. (Restart required)"));
 
             AddOption(entries, pfx, "EnableCrashDiagnostics",
                 Loc(bucket, "崩溃诊断", "當機診斷", "Crash Diagnostics"),
@@ -1205,13 +1352,13 @@ namespace Sts2PerfCompatFix {
 
             AddOption(entries, pfx, "EnableCombatPerfTelemetry",
                 Loc(bucket,
-                    "记录战斗卡面加载情况",
-                    "記錄戰鬥卡面載入情況",
-                    "Log Combat Card Art Loading"),
+                    "记录战斗帧率与卡面加载",
+                    "記錄戰鬥幀率與卡面載入",
+                    "Log Combat Frame Pacing and Card Art"),
                 Loc(bucket,
-                    "需先开启故障排查日志；统计战斗卡面加载与预读情况，仅用于排障。（修改后需重启游戏生效）",
-                    "需先開啟故障排查日誌；統計戰鬥卡面載入與預讀情況，僅用於排障。（修改後需重啟遊戲生效）",
-                    "Requires troubleshooting logs. Records combat card art loading and preload activity for diagnosis. (Restart required)"));
+                    "需先开启故障排查日志。记录每战首次出牌后的 1% low、0.1% low、连续慢帧和卡面加载情况。重启后生效。",
+                    "需先開啟故障排查日誌。記錄每場戰鬥首次出牌後的 1% low、0.1% low、連續慢幀和卡面載入情況。重啟後生效。",
+                    "Requires troubleshooting logs. Records 1% and 0.1% lows from the first card played in each combat, slow frame streaks and card art loading. Restart required."));
 
             return entries;
         }

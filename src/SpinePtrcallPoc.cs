@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Godot;
 using Microsoft.Win32.SafeHandles;
 
@@ -58,6 +59,15 @@ namespace Sts2PerfCompatFix {
         private static ActivateLiveDelegate _activateLive;
         private static SetDeinitReportPathDelegate _setDeinitReportPath;
         private static ReadTimingTotalsDelegate _readTimingTotals;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int ReadAttributeCounts(out ulong seen, out ulong eligible, out ulong avoided);
+        private static ReadAttributeCounts _attributeCounts;
+
+        private static bool TryReadAttributes(out ulong seen, out ulong eligible, out ulong avoided) {
+            seen = eligible = avoided = 0;
+            return _isPinnedUntilExit && _attributeCounts != null && _attributeCounts(out seen, out eligible, out avoided) != 0;
+        }
+
 
         private static volatile bool _activeForSampling;
         private static bool _hasPrevFrameSample;
@@ -68,6 +78,8 @@ namespace Sts2PerfCompatFix {
         private static long _slowFrameScTicks;
         private static long _slowFrameSwTicks;
         private static ulong _sampledQpcFreq;
+
+        internal static bool IsVerifiedBypassActive { get; private set; }
 
         internal static bool IsActiveForFrameSampling {
             get { return _activeForSampling; }
@@ -92,7 +104,7 @@ namespace Sts2PerfCompatFix {
             public int DeinitSidecarWritten;
             public int StatusCode;
             public uint MatchCount;
-            public uint ReservedPad;
+            public uint NestedMeshGets;  // The original ABI reserved this 32-bit slot.
             public ulong SlotRva;
             public ulong ModuleBase;
             public ulong ModuleSize;
@@ -174,6 +186,59 @@ namespace Sts2PerfCompatFix {
             return "Ready";
         }
 
+        // Only the immutable process image is read by the worker. The mod DLL,
+        // manifest and loaded Spine module are still checked immediately before
+        // activation, and extension loading remains on the main thread.
+        private static Task<string> _pendingDigest;
+        private static long _digestStarted;
+
+        internal static string HashExecutable(string path) {
+            string sha, final;
+            long bytes;
+            return TryHashFileSafe(path, false, out sha, out bytes, out final, ExeHashReadBufferBytes)
+                ? sha : string.Empty;
+        }
+
+        internal static void BeginImageHash() {
+            if (!CompatConfig.EnableSpinePtrcallPoc || !OperatingSystem.IsWindows() ||
+                RuntimeInformation.ProcessArchitecture != Architecture.X64) return;
+            lock (Sync) {
+                if (_initialized || _pendingDigest != null) return;
+                try {
+                    string image = System.Environment.ProcessPath;
+                    if (string.IsNullOrEmpty(image)) return;
+                    _exePath = image;
+                    _digestStarted = Stopwatch.GetTimestamp();
+                    _pendingDigest = Task.Run(delegate { return HashExecutable(image); });
+                } catch (Exception) {
+                    // A scheduler failure still takes the normal synchronous path.
+                }
+            }
+        }
+
+        private static void CompleteImageHash() {
+            long wait = Stopwatch.GetTimestamp();
+            try {
+                if (_pendingDigest == null) {
+                    _exePath = System.Environment.ProcessPath ?? string.Empty;
+                    _exeSha256 = HashExecutable(_exePath);
+                } else {
+                    _exeSha256 = _pendingDigest.GetAwaiter().GetResult();
+                }
+            } catch (Exception ex) {
+                _exeSha256 = string.Empty;
+                _lastReason = "Image hash error: " + ex.Message;
+            } finally {
+                _pendingDigest = null;
+            }
+            if (_digestStarted != 0 && CompatConfig.EnableBasicDiagnostics) {
+                Diagnostics.EnqueueNote(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "SPINE_HASH workBeforeJoinMs={0:F1} waitMs={1:F1}",
+                    Stopwatch.GetElapsedTime(_digestStarted, wait).TotalMilliseconds,
+                    Stopwatch.GetElapsedTime(wait).TotalMilliseconds));
+            }
+        }
+
         internal static void TryInitializeOnce(string modAssemblyLocation) {
             lock (Sync) {
                 if (_initialized) return;
@@ -200,19 +265,7 @@ namespace Sts2PerfCompatFix {
                 _gdextPath = string.IsNullOrEmpty(_modDir) ? string.Empty : Path.Combine(_modDir, PocGdextName);
                 _pocDllPath = string.IsNullOrEmpty(_modDir) ? string.Empty : Path.Combine(_modDir, PocDllName);
 
-                try {
-                    using (Process proc = Process.GetCurrentProcess()) {
-                        if (proc.MainModule != null) {
-                            _exePath = proc.MainModule.FileName ?? string.Empty;
-                        }
-                    }
-                } catch (Exception ex) {
-                    _lastReason = "MainModule error: " + ex.Message;
-                }
-
-                long exeBytes;
-                string exeFinal;
-                TryHashFileSafe(_exePath, false, out _exeSha256, out exeBytes, out exeFinal, ExeHashReadBufferBytes);
+                CompleteImageHash();
 
                 _spinePath = TryGetLoadedModulePath(TargetSpineModuleName);
                 long spineBytes;
@@ -367,7 +420,11 @@ namespace Sts2PerfCompatFix {
 
                     _isPinnedUntilExit = true;
                     _activeForSampling = (_readTimingTotals != null);
+                    IntPtr pAttr;
+                    if (NativeLibrary.TryGetExport(hPoc, "sts2_spine_poc_attribute_counts", out pAttr))
+                        _attributeCounts = (ReadAttributeCounts)Marshal.GetDelegateForFunctionPointer(pAttr, typeof(ReadAttributeCounts));
                     HookProcessExitOnceLocked();
+                    IsVerifiedBypassActive = enableBypass == 1;
                     _lastStatus = (enableBypass == 1) ? "InstalledBypass" : "InstalledPassThrough";
                     _lastReason = string.Empty;
                     GD.Print(
@@ -432,7 +489,10 @@ namespace Sts2PerfCompatFix {
 
         internal static void ResetForTests() {
             lock (Sync) {
+                IsVerifiedBypassActive = false;
                 _initialized = false;
+                _pendingDigest = null;
+                _digestStarted = 0;
                 _loadExtensionAttempted = false;
                 _slotScanAttempted = false;
                 _isPinnedUntilExit = false;
@@ -458,6 +518,7 @@ namespace Sts2PerfCompatFix {
                 _activateLive = null;
                 _setDeinitReportPath = null;
                 _readTimingTotals = null;
+                _attributeCounts = null;
                 _activeForSampling = false;
                 _hasPrevFrameSample = false;
                 _prevFrameTimestamp = 0L;
@@ -478,6 +539,7 @@ namespace Sts2PerfCompatFix {
             _activateLive = null;
             _setDeinitReportPath = null;
             _readTimingTotals = null;
+            _attributeCounts = null;
         }
 
         internal static void WriteReportSafe(string stage) {
@@ -498,6 +560,9 @@ namespace Sts2PerfCompatFix {
                     return _lastStatus + "[mode=" + CompatConfig.SpinePtrcallPocMode + ",loadAttempted=" + _loadExtensionAttempted + ",scanAttempted=" + _slotScanAttempted + ",liveLoaded=" + liveLoaded + "]";
                 }
                 ulong qpcFreq = snap.QpcFreq != 0UL ? snap.QpcFreq : _sampledQpcFreq;
+                ulong seen, eligible, avoided;
+                string uploads = TryReadAttributes(out seen, out eligible, out avoided)
+                    ? ",attrAvoided=" + avoided + "/" + seen + ",attrEligible=" + eligible : string.Empty;
                 return _lastStatus +
                     "[mode=" + CompatConfig.SpinePtrcallPocMode +
                     ",bypassActive=" + snap.BypassActive +
@@ -517,6 +582,8 @@ namespace Sts2PerfCompatFix {
                     ",csRej=" + snap.CallsiteRejects +
                     ",argRej=" + snap.ArgShapeRejects +
                     ",reent=" + snap.ReentrancySkips +
+                    ",nestedGet=" + snap.NestedMeshGets +
+                    ",readAvoided=" + snap.BypassHits + "/" + (snap.MeshGetCalls + snap.NestedMeshGets) + uploads +
                     ",scUs(tot=" + TicksToUs(snap.SurfaceCountTotalTicks, qpcFreq) + ",p95=" + snap.SurfaceCountP95Us + ",p99=" + snap.SurfaceCountP99Us + ",max=" + snap.SurfaceCountMaxUs + ")" +
                     ",swUs(tot=" + TicksToUs(snap.StackWalkTotalTicks, qpcFreq) + ",p95=" + snap.StackWalkP95Us + ",p99=" + snap.StackWalkP99Us + ",max=" + snap.StackWalkMaxUs + ")" +
                     ",deinit=" + snap.DeinitSeen +
@@ -669,6 +736,14 @@ namespace Sts2PerfCompatFix {
                 payload["meshGetCalls"] = snap.MeshGetCalls;
                 payload["pairedMeshGetCalls"] = snap.PairedMeshGetCalls;
                 payload["bypassHits"] = snap.BypassHits;
+                payload["nestedMeshGets"] = snap.NestedMeshGets;
+                payload["meshReadsObserved"] = snap.MeshGetCalls + snap.NestedMeshGets;
+                ulong seen, eligible, avoided;
+                if (TryReadAttributes(out seen, out eligible, out avoided)) {
+                    payload["attributeUpdates"] = seen;
+                    payload["attributeEligible"] = eligible;
+                    payload["attributeAvoided"] = avoided;
+                }
                 payload["bypassFallbackCalls"] = snap.BypassFallbackCalls;
                 payload["surfaceCountRejects"] = snap.SurfaceCountRejects;
                 payload["callsiteRejects"] = snap.CallsiteRejects;

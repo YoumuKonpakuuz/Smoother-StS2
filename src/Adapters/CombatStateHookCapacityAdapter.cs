@@ -308,7 +308,9 @@ namespace Sts2PerfCompatFix {
             }
         }
 
-        private static IEnumerable<CodeInstruction> IterateHookListenersMoveNextTranspiler(IEnumerable<CodeInstruction> instructions) {
+        [HarmonyPriority(Priority.Last)]
+        private static IEnumerable<CodeInstruction> IterateHookListenersMoveNextTranspiler(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod) {
+            ListenerSnapshotPool.Enabled = false;
             List<CodeInstruction> original = new List<CodeInstruction>(instructions);
 
             MethodInfo countPlayersMethod = typeof(CombatStateHookCapacityBridge).GetMethod(
@@ -348,6 +350,7 @@ namespace Sts2PerfCompatFix {
                 return original;
             }
 
+            ListenerSnapshotPool.Enabled = ListenerSnapshotPool.TryApply(original, __originalMethod, rewritten);
             if (_inInitialInstall) {
                 _initialApplyCount++;
             }

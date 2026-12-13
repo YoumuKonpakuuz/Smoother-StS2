@@ -46,7 +46,6 @@ namespace Sts2PerfCompatFix {
 
     internal static class VanillaTelemetryAdapter {
         private static Action _onAttachMonitor;
-        public static bool CardSignalsReady { get; private set; }
 
         private static bool _inFinalizeObs;
         private static bool _finObsHasGetProbe;
@@ -74,38 +73,29 @@ namespace Sts2PerfCompatFix {
             _onAttachMonitor = onAttachMonitor;
 
             if (CompatConfig.EnableBasicDiagnostics) {
-                InstallCardSignals(registry);
+                InstallCardTiming(registry);
             }
             if (CompatConfig.EnableBasicDiagnostics && CompatConfig.EnableVanillaTelemetry) {
                 InstallTelemetry(registry);
             }
         }
 
-        internal static void InstallCardSignals(PatchRegistry registry) {
+        private static void InstallCardTiming(PatchRegistry registry) {
             string cardKey = PatchRegistry.BuildModuleKey("VanillaCardSignals", typeof(NCard).Assembly);
             if (registry.IsAdapterCompleted(cardKey)) return;
 
-            bool ok = registry.InstallAdapter(cardKey, delegate(List<AppliedHarmonyPatch> applied) {
-                CardSignalsReady = false;
+            registry.InstallAdapter(cardKey, delegate(List<AppliedHarmonyPatch> applied) {
                 MethodInfo preCard = typeof(VanillaTelemetryAdapter).GetMethod("BeforeCardUi", BindingFlags.NonPublic | BindingFlags.Static);
                 MethodInfo finCard = typeof(VanillaTelemetryAdapter).GetMethod("FinalizerCardUi", BindingFlags.NonPublic | BindingFlags.Static);
-                MethodInfo postCardExit = typeof(VanillaTelemetryAdapter).GetMethod("AfterCardExitTree", BindingFlags.NonPublic | BindingFlags.Static);
 
                 MethodInfo mReady = typeof(NCard).GetMethod("_Ready", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
                 MethodInfo mReload = typeof(NCard).GetMethod("Reload", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
-                MethodInfo mExit = typeof(NCard).GetMethod("_ExitTree", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
 
                 if (!registry.TryPatchExact(cardKey, "NCard._Ready()", mReady, false, typeof(void), Type.EmptyTypes, preCard, null, finCard, applied)) return AdapterInstallResult.Failed;
                 if (!registry.TryPatchExact(cardKey, "NCard.Reload()", mReload, false, typeof(void), Type.EmptyTypes, preCard, null, finCard, applied)) return AdapterInstallResult.Failed;
-                if (!registry.TryPatchExact(cardKey, "NCard._ExitTree()", mExit, false, typeof(void), Type.EmptyTypes, null, postCardExit, null, applied)) return AdapterInstallResult.Failed;
 
-                CardSignalsReady = true;
                 return AdapterInstallResult.Completed;
             });
-
-            if (!ok) {
-                CardSignalsReady = false;
-            }
         }
 
         private static void InstallTelemetry(PatchRegistry registry) {
@@ -345,18 +335,11 @@ namespace Sts2PerfCompatFix {
 
         private static Exception FinalizerCardUi(ref CallScope __state, Exception __exception) {
             long dt, unused;
-            if (__state.Entered) {
-                SpirePokerAdapter.MarkCardTopologyDirty();
-            }
             if (DepthTracker.ExitInFinalizer(ref __state, ref Diagnostics.DepthCardUi, false, out dt, out unused)) {
                 Diagnostics.AccCardUiTicks += dt;
                 Diagnostics.AccCardUiCount++;
             }
             return __exception;
-        }
-
-        private static void AfterCardExitTree() {
-            SpirePokerAdapter.MarkCardTopologyDirty();
         }
 
         private static void BeforeAllocSimple(out AllocCallScope __state) {

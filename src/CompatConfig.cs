@@ -5,7 +5,7 @@ using System.Text;
 
 namespace Sts2PerfCompatFix {
     internal static class CompatConfig {
-        public const string ModVersion = "1.0.0-beta.7";
+        public const string ModVersion = "1.0.0-beta.8";
         public const string BatchTag = "beta";
         public const bool HotReloadSupported = false;
 
@@ -42,6 +42,9 @@ namespace Sts2PerfCompatFix {
             public bool CombatModSubscribersFastPath;
             public bool RunExternalPortraitWarmup;
             public bool PreloadGcThrottle;
+            public bool ClaudeFoolOptimization;
+            public bool ProgressBackupText;
+            public bool CardLabelColors;
 
             public static ConfigValues CreateDefaults() {
                 ConfigValues v = new ConfigValues();
@@ -77,6 +80,9 @@ namespace Sts2PerfCompatFix {
                 v.CombatModSubscribersFastPath = true;
                 v.RunExternalPortraitWarmup = false;
                 v.PreloadGcThrottle = false;
+                v.ClaudeFoolOptimization = true;
+                v.ProgressBackupText = true;
+                v.CardLabelColors = true;
                 return v;
             }
         }
@@ -122,6 +128,10 @@ namespace Sts2PerfCompatFix {
             public bool? CombatModSubscribersFastPath;
             public bool? RunExternalPortraitWarmup;
             public bool? PreloadGcThrottle;
+            public bool? ClaudeFoolOptimization;
+            public bool? ProgressBackupText;
+            public bool? CardLabelColors;
+            public bool? CardPoolSignals;
         }
 
         private struct PreservedUserSubOptIns {
@@ -189,6 +199,10 @@ namespace Sts2PerfCompatFix {
         public static bool EnableCombatModSubscribersFastPath { get; private set; }
         public static bool EnableRunExternalPortraitWarmup { get; private set; }
         public static bool EnablePreloadGcThrottle { get; private set; }
+        public static bool EnableClaudeFoolOptimization { get; private set; }
+        public static bool EnableProgressBackupText { get; private set; }
+        public static bool EnableCardLabelColors { get; private set; }
+        public static bool EnableCardPoolSignals { get; private set; }
 
         public const double HitchThresholdMs = 35.0;
 
@@ -289,9 +303,15 @@ namespace Sts2PerfCompatFix {
             bool enableVanillaTelemetry,
             bool enableCombatSolverTelemetry,
             bool enableClrGcTelemetry,
-            bool enableCombatPerfTelemetry
+            bool enableCombatPerfTelemetry,
+            bool enableClaudeFoolOptimization = true,
+            bool enableProgressBackupText = true,
+            bool enableCardLabelColors = true
         ) {
             ConfigValues defaults = ConfigValues.CreateDefaults();
+            _baseValues.ClaudeFoolOptimization = enableClaudeFoolOptimization;
+            _baseValues.ProgressBackupText = enableProgressBackupText;
+            _baseValues.CardLabelColors = enableCardLabelColors;
             _baseValues.SpirePokerMaster = enableSpirePokerOptimization;
             _baseValues.SpFxWarmup = defaults.SpFxWarmup;
             _baseValues.SpAdapter = defaults.SpAdapter;
@@ -1171,6 +1191,24 @@ namespace Sts2PerfCompatFix {
             if (string.Equals(key, "EnableRunExternalPortraitWarmup", StringComparison.OrdinalIgnoreCase)) {
                 if (!TryParseBool(val, out b)) return false; target.RunExternalPortraitWarmup = b; return true;
             }
+            if (string.Equals(key, "EnableCardPoolSignals", StringComparison.OrdinalIgnoreCase)) {
+                if (!TryParseBool(val, out b)) return false; target.CardPoolSignals = b; return true;
+            }
+            if (string.Equals(key, "EnableCardLabelColors", StringComparison.OrdinalIgnoreCase)) {
+                if (!TryParseBool(val, out b)) return false;
+                target.CardLabelColors = b;
+                return true;
+            }
+            if (string.Equals(key, "EnableProgressBackupText", StringComparison.OrdinalIgnoreCase)) {
+                if (!TryParseBool(val, out b)) return false;
+                target.ProgressBackupText = b;
+                return true;
+            }
+            if (string.Equals(key, "EnableClaudeFoolOptimization", StringComparison.OrdinalIgnoreCase)) {
+                if (!TryParseBool(val, out b)) return false;
+                target.ClaudeFoolOptimization = b;
+                return true;
+            }
             if (string.Equals(key, "EnablePreloadGcThrottle", StringComparison.OrdinalIgnoreCase)) {
                 if (!TryParseBool(val, out b)) return false; target.PreloadGcThrottle = b; return true;
             }
@@ -1489,6 +1527,8 @@ namespace Sts2PerfCompatFix {
             EnableCombatAllocOptimization = reqCombatMaster;
             EnableCombatHookCapacity = reqCombatMaster && reqCombatHookCap;
             EnableCombatPlayersSnapshot = reqCombatMaster && reqPlayersSnapshot;
+            EnableCardPoolSignals = reqCombatMaster && ResolveBool(_localOverrides.CardPoolSignals,
+                ReadEnvBool("STS2_CARD_POOL_SIGNALS"), null, true);
             EnableControllerInputsCache = reqCombatMaster && reqCtrlCache;
             EnableCardModelPileFastPath = reqCombatMaster && reqCardPileFast;
             EnableCombatModSubscribersFastPath = reqCombatMaster && reqCombatModSubs;
@@ -1525,6 +1565,12 @@ namespace Sts2PerfCompatFix {
             EnableSpinePtrcallPoc = reqSpinePoc;
             EnableRunExternalPortraitWarmup = reqRunPortWarm;
             EnablePreloadGcThrottle = reqPreloadGc;
+            EnableCardLabelColors = ResolveBool(_localOverrides.CardLabelColors,
+                ReadEnvBool("STS2_CARD_LABEL_COLORS"), null, _baseValues.CardLabelColors);
+            EnableProgressBackupText = ResolveBool(_localOverrides.ProgressBackupText,
+                ReadEnvBool("STS2_PROGRESS_BACKUP_TEXT"), null, _baseValues.ProgressBackupText);
+            EnableClaudeFoolOptimization = ResolveBool(_localOverrides.ClaudeFoolOptimization,
+                ReadEnvBool("STS2_CLAUDE_FOOL_OPTIMIZATION"), null, _baseValues.ClaudeFoolOptimization);
         }
 
         internal static bool TryParseBool(string val, out bool result) {
@@ -1559,7 +1605,7 @@ namespace Sts2PerfCompatFix {
             sb.Append(",SolverTel=").Append(EnableCombatSolverTelemetry);
             sb.Append(",ClrGc=").Append(EnableClrGcTelemetry);
             sb.Append(",CombatTel=").Append(EnableCombatPerfTelemetry).Append("]");
-            sb.Append(" exp[SharedPreload=").Append(EnableSharedVisualPreload).Append("(").Append(SharedVisualPreloadMode).Append("),HarModCache=").Append(EnableHarmonyModuleCache).Append(",CombatHookCap=").Append(EnableCombatHookCapacity).Append(",SpirePokerAsyncLog=").Append(EnableSpirePokerAsyncLog).Append(",CombatPlayersSnap=").Append(EnableCombatPlayersSnapshot).Append(",RegentFontLookup=").Append(EnableRegentFontLookup).Append("(").Append(RegentFontLookupMode).Append(",EmptyFont=").Append(EnableRegentEmptyFontScope).Append(",HlScope=").Append(EnableRegentHighlightScope).Append(",PortScope=").Append(EnableRegentPortraitScope).Append(",TextScope=").Append(EnableRegentTextScope).Append(",TinyScope=").Append(EnableRegentTinyCardScope).Append("),RegentSafe=").Append(EnableRegentResourceSafety).Append("(Port=").Append(EnableRegentPortraitSafety).Append(",Frame=").Append(EnableRegentFrameMaskSafety).Append(",Cache=").Append(EnableRegentTextureCacheSafety).Append("),StringNameAscii=").Append(EnableGodotStringNameAsciiFastPath).Append(",RichTextSineFastPath=").Append(EnableRichTextSineFastPath).Append(",SpirePokerSilhouetteFastPath=").Append(EnableSpirePokerSilhouetteMaskFastPath).Append(",RegentFxGate=").Append(EnableRegentFxDemandGate).Append(",CardPileFast=").Append(EnableCardModelPileFastPath).Append(",CtrlInputsCache=").Append(EnableControllerInputsCache).Append(",CombatModSubs=").Append(EnableCombatModSubscribersFastPath).Append(",RunPortWarm=").Append(EnableRunExternalPortraitWarmup).Append(",PreloadGc=").Append(EnablePreloadGcThrottle).Append("]");
+            sb.Append(" exp[SharedPreload=").Append(EnableSharedVisualPreload).Append("(").Append(SharedVisualPreloadMode).Append("),HarModCache=").Append(EnableHarmonyModuleCache).Append(",CombatHookCap=").Append(EnableCombatHookCapacity).Append(",SpirePokerAsyncLog=").Append(EnableSpirePokerAsyncLog).Append(",CombatPlayersSnap=").Append(EnableCombatPlayersSnapshot).Append(",RegentFontLookup=").Append(EnableRegentFontLookup).Append("(").Append(RegentFontLookupMode).Append(",EmptyFont=").Append(EnableRegentEmptyFontScope).Append(",HlScope=").Append(EnableRegentHighlightScope).Append(",PortScope=").Append(EnableRegentPortraitScope).Append(",TextScope=").Append(EnableRegentTextScope).Append("),RegentSafe=").Append(EnableRegentResourceSafety).Append("(Port=").Append(EnableRegentPortraitSafety).Append(",Frame=").Append(EnableRegentFrameMaskSafety).Append(",Cache=").Append(EnableRegentTextureCacheSafety).Append("),StringNameAscii=").Append(EnableGodotStringNameAsciiFastPath).Append(",RichTextSineFastPath=").Append(EnableRichTextSineFastPath).Append(",SpirePokerSilhouetteFastPath=").Append(EnableSpirePokerSilhouetteMaskFastPath).Append(",RegentFxGate=").Append(EnableRegentFxDemandGate).Append(",CombatModSubs=").Append(EnableCombatModSubscribersFastPath).Append(",RunPortWarm=").Append(EnableRunExternalPortraitWarmup).Append(",CardPool=").Append(EnableCardPoolSignals).Append(",CardLabelColors=").Append(EnableCardLabelColors).Append(",ProgressText=").Append(EnableProgressBackupText).Append(",ClaudeFool=").Append(EnableClaudeFoolOptimization).Append(",PreloadGc=").Append(EnablePreloadGcThrottle).Append("]");
             return sb.ToString();
         }
     }

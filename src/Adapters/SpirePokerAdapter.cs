@@ -7,7 +7,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Godot;
 using HarmonyLib;
-using MegaCrit.Sts2.Core.Nodes.Cards;
 
 namespace Sts2PerfCompatFix {
     public static class SpirePokerScanBridge {
@@ -91,7 +90,7 @@ namespace Sts2PerfCompatFix {
     }
 
     internal static class SpirePokerAdapter {
-        private static readonly SpirePokerDirtyState DirtyState = new SpirePokerDirtyState(Stopwatch.Frequency * 4L); // 4s recovery fallback
+        private static readonly SpirePokerScanState Scans = new SpirePokerScanState(Stopwatch.Frequency * 4L); // 4s recovery fallback
         private static readonly ReadOnlyEmptySkipCache<Godot.Collections.Array<Node>> SkipEmptyNodesCache = new ReadOnlyEmptySkipCache<Godot.Collections.Array<Node>>(
             delegate() {
                 return Thread.CurrentThread.ManagedThreadId == Diagnostics.MainThreadId && !Diagnostics.IsShuttingDown;
@@ -113,14 +112,24 @@ namespace Sts2PerfCompatFix {
         );
         private static int _cardFramesTickTimingDepth;
         private static bool _tickTranspiled;
-        private static bool _afterReloadHooked;
+        private static bool _checkedType;
         private static bool _throttleCommitted;
 
-        public static long ExecutedScans { get { return DirtyState.ExecutedScans; } }
-        public static long SkippedScans { get { return DirtyState.SkippedScans; } }
+        public static long ExecutedScans { get { return Scans.ExecutedScans; } }
+        public static long SkippedScans { get { return Scans.SkippedScans; } }
 
-        public static void MarkCardTopologyDirty() {
-            DirtyState.MarkDirty();
+        // Only test the registry after Godot and the mods have started.
+        // A short name can resolve to an engine type or a registered script.
+        // Keep the game's search unchanged in both cases.
+        private static bool HasCardType() {
+            try {
+                using (StringName name = new StringName("NCard")) {
+                    if (ClassDB.ClassExists(name)) return true;
+                }
+                foreach (var row in ProjectSettings.GetGlobalClassList())
+                    if (row["class"].AsString() == "NCard") return true;
+                return false;
+            } catch (Exception) { return true; }
         }
 
         public static void TryInstall(Assembly spAsm, PatchRegistry registry, bool allowWarmup) {
@@ -133,15 +142,10 @@ namespace Sts2PerfCompatFix {
             string adapterKey = PatchRegistry.BuildModuleKey("SpirePoker", spAsm);
             if (registry.IsAdapterCompleted(adapterKey)) return;
 
-            if (spAsm.GetType("SpirePoker.Ui.CardFrames", false) != null) {
-                VanillaTelemetryAdapter.InstallCardSignals(registry);
-            }
             bool pendingTickTranspile = false;
-            bool pendingAfterReload = false;
 
             bool ok = registry.InstallAdapter(adapterKey, delegate(List<AppliedHarmonyPatch> applied) {
                 pendingTickTranspile = false;
-                pendingAfterReload = false;
                 _throttleCommitted = false;
                 _cardFramesTickTimingDepth = 0;
 
@@ -166,22 +170,7 @@ namespace Sts2PerfCompatFix {
                     pendingTickTranspile = true;
                 }
 
-                MethodInfo mAfterReload = cfType.GetMethod("AfterReload", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly, null, new Type[] { typeof(NCard) }, null);
-                if (mAfterReload != null) {
-                    MethodInfo postDirty = typeof(SpirePokerAdapter).GetMethod("OnCardDirtySignal", BindingFlags.NonPublic | BindingFlags.Static);
-                    if (registry.TryPatchExact(adapterKey, "CardFrames.AfterReload(NCard)", mAfterReload, true, typeof(void), new Type[] { typeof(NCard) }, null, postDirty, null, applied)) {
-                        pendingAfterReload = true;
-                    }
-                } else {
-                    registry.Record(adapterKey, "CardFrames.AfterReload(NCard)", HookInstallStatus.Unsupported, "Method signature missing");
-                }
-
-                // Telemetry hooks (optional): installed ONLY when EnableBasicDiagnostics is true
-                bool degraded = !VanillaTelemetryAdapter.CardSignalsReady || !pendingAfterReload;
-                if (!VanillaTelemetryAdapter.CardSignalsReady) {
-                    registry.Record(adapterKey, "Dependency.VanillaCardSignals", HookInstallStatus.Unsupported, "Card topology dirty signals unavailable; throttle kept in pass-through mode");
-                }
-
+                bool degraded = false;
                 if (CompatConfig.EnableBasicDiagnostics) {
                     MethodInfo preTick = typeof(SpirePokerAdapter).GetMethod("BeforeCardFramesTick", BindingFlags.NonPublic | BindingFlags.Static);
                     MethodInfo finTick = typeof(SpirePokerAdapter).GetMethod("FinalizerCardFramesTick", BindingFlags.NonPublic | BindingFlags.Static);
@@ -230,7 +219,6 @@ namespace Sts2PerfCompatFix {
 
             if (ok) {
                 if (pendingTickTranspile) _tickTranspiled = true;
-                if (pendingAfterReload) _afterReloadHooked = true;
                 _throttleCommitted = true;
                 registry.MarkModAssemblyBound("SpirePoker", spAsm);
                 bool warmBound = allowWarmup && SpirePokerVfxWarmup.TryBindSpirePokerNative(spAsm, registry);
@@ -238,10 +226,9 @@ namespace Sts2PerfCompatFix {
                     string reason = allowWarmup ? "Native bridge or activity tracking unavailable" : "Late assembly load; preload/save activities may already be in flight";
                     registry.Record(adapterKey, "SpirePoker.Ui.Native[FxWarmup]", HookInstallStatus.Unsupported, reason);
                 }
-                GD.Print("[Sts2PerfCompatFix] SpirePoker adapter installed (status=" + registry.GetAdapterState(adapterKey) + ", cardSignals=" + VanillaTelemetryAdapter.CardSignalsReady + ", fxWarmBound=" + warmBound + ").");
+                GD.Print("[Sts2PerfCompatFix] SpirePoker adapter installed (status=" + registry.GetAdapterState(adapterKey) + ", cardScan=engineFilter, fxWarmBound=" + warmBound + ").");
             } else {
                 _tickTranspiled = false;
-                _afterReloadHooked = false;
                 _throttleCommitted = false;
                 _cardFramesTickTimingDepth = 0;
             }
@@ -297,10 +284,6 @@ namespace Sts2PerfCompatFix {
                 }
             }
             return allOk;
-        }
-
-        private static void OnCardDirtySignal() {
-            DirtyState.MarkDirty();
         }
 
         private static void BeforeCardFramesTick(out CallScope __state) {
@@ -404,38 +387,31 @@ namespace Sts2PerfCompatFix {
             bool owned
         ) {
             bool onMain = Thread.CurrentThread.ManagedThreadId == Diagnostics.MainThreadId;
-            bool canThrottle = _throttleCommitted &&
-                               VanillaTelemetryAdapter.CardSignalsReady &&
-                               _afterReloadHooked &&
-                               onMain &&
-                               !Diagnostics.IsShuttingDown &&
-                               !SkipEmptyNodesCache.IsFaulted &&
-                               target != null &&
-                               pattern == "*" &&
-                               type == "NCard";
-
-            long capturedSeq = 0L;
+            bool canThrottle = _throttleCommitted && onMain && !Diagnostics.IsShuttingDown &&
+                               !SkipEmptyNodesCache.IsFaulted && pattern == "*" && type == "NCard" &&
+                               recursive && !owned && target is Window;
             if (canThrottle) {
-                if (DirtyState.TrySkipFallbackScan(Stopwatch.GetTimestamp(), out capturedSeq)) {
-                    Godot.Collections.Array<Node> cachedEmpty;
-                    if (SkipEmptyNodesCache.TryGetReusable(out cachedEmpty)) {
-                        return cachedEmpty;
-                    }
-                    // Conservative fallback: skip cache unavailable or lifecycle invalid -> run normal FindChildren.
+                if (!_checkedType) {
+                    if (HasCardType()) Scans.UseOriginal();
+                    _checkedType = true;
+                }
+                Godot.Collections.Array<Node> empty;
+                if (Scans.CanSkip(Stopwatch.GetTimestamp()) && SkipEmptyNodesCache.TryGetReusable(out empty)) {
+                    Scans.RecordSkipped();
+                    return empty;
                 }
             }
 
             bool trackTiming = onMain && CompatConfig.EnableBasicDiagnostics;
             long startTicks = trackTiming ? Stopwatch.GetTimestamp() : 0L;
-            bool succeeded = false;
             try {
                 Godot.Collections.Array<Node> result = target.FindChildren(pattern, type, recursive, owned);
-                succeeded = true;
+                if (canThrottle) Scans.RecordScan(Stopwatch.GetTimestamp(), result.Count != 0);
                 return result;
+            } catch {
+                if (canThrottle) Scans.UseOriginal();
+                throw;
             } finally {
-                if (canThrottle) {
-                    DirtyState.CompleteFallbackScan(capturedSeq, Stopwatch.GetTimestamp(), succeeded);
-                }
                 if (trackTiming) {
                     long dt = Stopwatch.GetTimestamp() - startTicks;
                     if (dt > 0L) {

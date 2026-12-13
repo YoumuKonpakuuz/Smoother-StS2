@@ -11,9 +11,11 @@
     <AssemblyName>VerifyLogic</AssemblyName>
     <RootNamespace>Sts2PerfCompatFix.Tests</RootNamespace>
     <Sts2ManagedDir Condition="'$(Sts2ManagedDir)' == '' and '$(STS2_MANAGED_DIR)' != ''">$(STS2_MANAGED_DIR)</Sts2ManagedDir>
-    <Sts2ManagedDir Condition="'$(Sts2ManagedDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2ManagedDir>
+    <Sts2ManagedDir Condition="'$(Sts2ManagedDir)' == '' and Exists('C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64\sts2.dll')">C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2ManagedDir>
+    <Sts2ManagedDir Condition="'$(Sts2ManagedDir)' == ''">E:\SteamLibrary\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2ManagedDir>
     <Sts2BaseLibDir Condition="'$(Sts2BaseLibDir)' == '' and '$(STS2_BASELIB_DIR)' != ''">$(STS2_BASELIB_DIR)</Sts2BaseLibDir>
-    <Sts2BaseLibDir Condition="'$(Sts2BaseLibDir)' == ''">C:\Program Files (x86)\Steam\steamapps\workshop\content\2868840\3737335127\BaseLib</Sts2BaseLibDir>
+    <Sts2BaseLibDir Condition="'$(Sts2BaseLibDir)' == '' and Exists('C:\Program Files (x86)\Steam\steamapps\workshop\content\2868840\3737335127\BaseLib\BaseLib.dll')">C:\Program Files (x86)\Steam\steamapps\workshop\content\2868840\3737335127\BaseLib</Sts2BaseLibDir>
+    <Sts2BaseLibDir Condition="'$(Sts2BaseLibDir)' == ''">E:\SteamLibrary\steamapps\workshop\content\2868840\3737335127\BaseLib</Sts2BaseLibDir>
   </PropertyGroup>
 
   <ItemGroup>

@@ -233,6 +233,7 @@ namespace Sts2PerfCompatFix {
 
         public static bool TryCompleteDeferredInstall(PatchRegistry registry) {
             if (!CompatConfig.EnableCombatModSubscribersFastPath || registry == null) return false;
+            if (_cardModAttempted && (_fusedAttempted || Volatile.Read(ref _gensokyoAsm) == null)) return false;
             bool changed = false;
             Action<string> infoLog = Volatile.Read(ref _infoLog);
             Action<string> warnLog = Volatile.Read(ref _warnLog);

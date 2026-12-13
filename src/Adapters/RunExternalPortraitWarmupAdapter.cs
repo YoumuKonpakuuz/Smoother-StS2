@@ -38,11 +38,28 @@ namespace Sts2PerfCompatFix {
         public int ParameterCount;
         public string[] ParameterTypeFullNames;
         public Guid ModuleVersionId;
+        public bool VerifiedRitsuPath;
+        public Type VerifiedTarotType;
     }
 
     internal static class RunExternalPortraitGuard {
-        internal static readonly Guid VerifiedRitsuLibRuntimeMvid = new Guid("bc1b454a-8742-4d84-b396-43d0e241b14b");
-        internal static readonly Guid VerifiedClaudeFoolMvid = new Guid("eb07b9b6-4158-4380-af55-06076adffb0d");
+        internal static bool VerifyRitsuPath(MethodInfo prefix) {
+            if (prefix == null || prefix.DeclaringType == null || prefix.Name != "Prefix") return false;
+            MethodInfo helper = prefix.DeclaringType.GetMethod("TryCardPortraitPath",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly,
+                null, new Type[] { typeof(CardModel), typeof(string).MakeByRefType() }, null);
+            return IlGuardHelper.MatchesBody(prefix, "BA894C2B0DFD7ED978FE36158FA2ECD81CC0C9AFCA8844023E190F12848C669F") &&
+                IlGuardHelper.MatchesBody(helper, "F454ADF20950B74278B979000E0CDA17EF5B8630047C00F64A35F3807FE9D5EA");
+        }
+
+        // The claim checker skips every ById entry, before any texture helper runs.
+        // Match the postfix that decides ownership. A data-only mod rebuild may change the MVID.
+        internal static bool VerifyTarotPostfix(MethodInfo method) {
+            return method != null && method.IsStatic && !method.IsGenericMethod &&
+                method.DeclaringType != null && method.DeclaringType.FullName == "ClaudeFool.Tarot" &&
+                method.Name == "PortraitAfter" &&
+                IlGuardHelper.MatchesBody(method, "6AC6F0AA7C0ABC17DBBC6CDDE7F43966CB4B35FD6021878B8E3483639DB77576");
+        }
 
         private static readonly string[] RitsuLibPortraitPathParams = new string[] {
             "MegaCrit.Sts2.Core.Models.CardModel",
@@ -219,20 +236,20 @@ namespace Sts2PerfCompatFix {
                    d.ParameterCount == parameterCount;
         }
 
-        private static bool MatchesExactPatchWithParamsAndMvid(
+        private static bool MatchesExactPatchWithParams(
             PortraitPatchDescriptor d,
             PortraitPatchKind kind,
             string typeName,
             string methodName,
             string returnTypeFullName,
             string[] expectedParamTypes,
-            Guid expectedMvid
+            bool bodyVerified
         ) {
             if (expectedParamTypes == null) return false;
             if (!MatchesExactPatch(d, kind, typeName, methodName, returnTypeFullName, expectedParamTypes.Length)) {
                 return false;
             }
-            if (d.ModuleVersionId != expectedMvid) {
+            if (!bodyVerified) {
                 return false;
             }
             if (d.ParameterTypeFullNames == null || d.ParameterTypeFullNames.Length != expectedParamTypes.Length) {
@@ -261,14 +278,14 @@ namespace Sts2PerfCompatFix {
                 return MatchesExactPatch(d, PortraitPatchKind.Postfix, "CardPortraitsCore.CardPortraitPathReplacementPatch", "Postfix", "System.Void", 2);
             }
             if (string.Equals(d.AssemblyName, "STS2-RitsuLib.Runtime", StringComparison.OrdinalIgnoreCase)) {
-                return MatchesExactPatchWithParamsAndMvid(
+                return MatchesExactPatchWithParams(
                     d,
                     PortraitPatchKind.Prefix,
                     "STS2RitsuLib.Scaffolding.Content.Patches.CardPortraitPathPatch",
                     "Prefix",
                     "System.Boolean",
                     RitsuLibPortraitPathParams,
-                    VerifiedRitsuLibRuntimeMvid
+                    d.VerifiedRitsuPath
                 );
             }
             return false;
@@ -299,14 +316,14 @@ namespace Sts2PerfCompatFix {
                 return false;
             }
             if (string.Equals(d.AssemblyName, "ClaudeFool", StringComparison.OrdinalIgnoreCase)) {
-                if (MatchesExactPatchWithParamsAndMvid(
+                if (MatchesExactPatchWithParams(
                     d,
                     PortraitPatchKind.Postfix,
                     "ClaudeFool.Tarot",
                     "PortraitAfter",
                     "System.Void",
                     ClaudeFoolPortraitGetterParams,
-                    VerifiedClaudeFoolMvid
+                    d.VerifiedTarotType != null
                 )) {
                     isClaudeFool = true;
                     return true;
@@ -362,8 +379,8 @@ namespace Sts2PerfCompatFix {
             }
 
             if (hasClaudeFool) {
-                Assembly claudeFoolAsm = FindClaudeFoolPatchAssembly(mPort);
-                if (!TryBindClaudeFoolClaimChecker(claudeFoolAsm, out claudeFoolChecker)) {
+                Type tarot = GetSingleTarotType(portPatches);
+                if (!TryBindClaudeFoolClaimCheckerFromType(tarot, out claudeFoolChecker)) {
                     failReason = "ClaudeFoolClaimCheckerBindFailed";
                     return false;
                 }
@@ -379,41 +396,17 @@ namespace Sts2PerfCompatFix {
             return true;
         }
 
-        private static Assembly FindClaudeFoolPatchAssembly(MethodInfo mPort) {
-            try {
-                Patches info = Harmony.GetPatchInfo(mPort);
-                if (info != null && info.Postfixes != null) {
-                    for (int i = 0; i < info.Postfixes.Count; i++) {
-                        Patch p = info.Postfixes[i];
-                        if (p == null || p.PatchMethod == null || p.PatchMethod.DeclaringType == null) continue;
-                        if (string.Equals(p.PatchMethod.DeclaringType.FullName, "ClaudeFool.Tarot", StringComparison.Ordinal) &&
-                            string.Equals(p.PatchMethod.Name, "PortraitAfter", StringComparison.Ordinal)) {
-                            Assembly asm = p.PatchMethod.DeclaringType.Assembly;
-                            Guid mvid = Guid.Empty;
-                            try { mvid = asm.ManifestModule.ModuleVersionId; } catch {}
-                            if (mvid == VerifiedClaudeFoolMvid) {
-                                return asm;
-                            }
-                        }
-                    }
-                }
-            } catch {}
-
-            Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
-            for (int i = 0; i < loaded.Length; i++) {
-                Assembly asm = loaded[i];
-                if (asm == null) continue;
-                string n = null;
-                Guid mvid = Guid.Empty;
-                try {
-                    n = asm.GetName().Name;
-                    mvid = asm.ManifestModule.ModuleVersionId;
-                } catch {}
-                if (string.Equals(n, "ClaudeFool", StringComparison.OrdinalIgnoreCase) && mvid == VerifiedClaudeFoolMvid) {
-                    return asm;
-                }
+        // Bind the type from the audited Harmony descriptor, including its load context.
+        // Do not accidentally read an unrelated copy of the mod with the same assembly name.
+        internal static Type GetSingleTarotType(IReadOnlyList<PortraitPatchDescriptor> patches) {
+            Type owner = null;
+            for (int i = 0; i < patches.Count; i++) {
+                Type type = patches[i].VerifiedTarotType;
+                if (type == null) continue;
+                if (owner != null && owner != type) return null;
+                owner = type;
             }
-            return null;
+            return owner;
         }
 
         private static List<PortraitPatchDescriptor> CollectDescriptors(MethodInfo method) {
@@ -454,7 +447,9 @@ namespace Sts2PerfCompatFix {
                     ReturnTypeFullName = retName,
                     ParameterCount = parms != null ? parms.Length : 0,
                     ParameterTypeFullNames = paramTypes,
-                    ModuleVersionId = mvid
+                    ModuleVersionId = mvid,
+                    VerifiedTarotType = asmName == "ClaudeFool" && VerifyTarotPostfix(p.PatchMethod) ? p.PatchMethod.DeclaringType : null,
+                    VerifiedRitsuPath = asmName == "STS2-RitsuLib.Runtime" && VerifyRitsuPath(p.PatchMethod)
                 });
             }
         }
@@ -497,14 +492,6 @@ namespace Sts2PerfCompatFix {
             } catch {
                 return false;
             }
-        }
-
-        internal static bool TryBindClaudeFoolClaimChecker(Assembly claudeFoolAsm, out Func<CardModel, bool> checker) {
-            checker = null;
-            if (claudeFoolAsm == null) return false;
-            Type tarotType = null;
-            try { tarotType = claudeFoolAsm.GetType("ClaudeFool.Tarot", false); } catch {}
-            return TryBindClaudeFoolClaimCheckerFromType(tarotType, out checker);
         }
 
         internal static bool IsStringKeyedDictionaryType(Type type) {

@@ -1,55 +1,34 @@
 using System;
-using System.Threading;
 
 namespace Sts2PerfCompatFix {
-    internal sealed class SpirePokerDirtyState {
-        private readonly object _lock = new object();
-        private readonly long _fallbackWindowTicks;
-        private long _changeSeq = 1L;
-        private long _lastScannedSeq;
-        private long _lastScannedTicks;
-        private bool _hasInitialScan;
+    // Updated only on Godot's main thread. CardFrames.Tick already refreshes
+    // the live cards it knows. Its second, global query searches by engine
+    // class name, which does not normally resolve to the game's C# NCard.
+    internal sealed class SpirePokerScanState {
+        private readonly long _interval;
+        private long _lastScan;
+        private bool _empty, _possible;
+        internal long ExecutedScans { get; private set; }
+        internal long SkippedScans { get; private set; }
 
-        public long SkippedScans { get { return Interlocked.Read(ref _skippedScans); } }
-        public long ExecutedScans { get { return Interlocked.Read(ref _executedScans); } }
-
-        private long _skippedScans;
-        private long _executedScans;
-
-        public SpirePokerDirtyState(long fallbackWindowTicks) {
-            _fallbackWindowTicks = fallbackWindowTicks > 0L ? fallbackWindowTicks : 1L;
+        internal SpirePokerScanState(long interval) {
+            _interval = Math.Max(1L, interval);
         }
 
-        public long CurrentSeq {
-            get { return Interlocked.Read(ref _changeSeq); }
+        internal bool CanSkip(long now) {
+            return _empty && !_possible && now >= _lastScan && now - _lastScan < _interval;
         }
 
-        public void MarkDirty() {
-            Interlocked.Increment(ref _changeSeq);
+        internal void RecordSkipped() { SkippedScans++; }
+
+        internal void RecordScan(long now, bool found) {
+            ExecutedScans++;
+            _lastScan = now;
+            _empty = !found;
+            if (found) _possible = true;
         }
 
-        public bool TrySkipFallbackScan(long nowTicks, out long capturedSeq) {
-            long seq = Interlocked.Read(ref _changeSeq);
-            capturedSeq = seq;
-            lock (_lock) {
-                if (_hasInitialScan && seq == _lastScannedSeq && nowTicks >= _lastScannedTicks && (nowTicks - _lastScannedTicks) < _fallbackWindowTicks) {
-                    Interlocked.Increment(ref _skippedScans);
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        public void CompleteFallbackScan(long capturedSeq, long completedAtTicks, bool succeeded) {
-            if (!succeeded) return;
-            Interlocked.Increment(ref _executedScans);
-            lock (_lock) {
-                if (!_hasInitialScan || capturedSeq >= _lastScannedSeq) {
-                    _lastScannedSeq = capturedSeq;
-                    _lastScannedTicks = completedAtTicks;
-                    _hasInitialScan = true;
-                }
-            }
-        }
+        // If the name resolves, or a read fails, use the full query from now on.
+        internal void UseOriginal() { _possible = true; }
     }
 }
