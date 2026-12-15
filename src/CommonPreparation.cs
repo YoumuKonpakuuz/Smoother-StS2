@@ -8,14 +8,18 @@ using System.Threading;
 using MegaCrit.Sts2.Core.Modding;
 
 namespace Sts2PerfCompatFix {
-    // The game thread snapshots assembly references once at idle. Workers use
-    // only those references and the compiled-in plan. No scene calls, event
-    // collection, process-wide JIT settings, mod discovery or disk cache.
+    // The game thread snapshots assembly references once after startup. Workers use
+    // only these references to prepare compiled-in and learned metadata.
+    // No scene calls or assembly discovery on a worker.
     internal sealed class CommonPreparation {
         private readonly Module[] _modules;
         private readonly Type[] _types;
         private int _next, _started, _base, _extra, _generic, _miss, _errors, _typeMiss;
-        private readonly int _baseCount, _total;
+        private readonly int _baseCount, _total, _staticCount;
+        private readonly string[] _adaptive;
+        private readonly AdaptiveMap _index;
+        private readonly bool _captureAvailable;
+        private int _learned, _closed, _absent, _ignored;
         private readonly HashSet<ushort> _existing;
 
         private int _modJobs, _missing;
@@ -52,16 +56,19 @@ namespace Sts2PerfCompatFix {
         }
 
         internal CommonPreparation(Module game, Module[] active) {
-            _modules = MatchActive(new Module[] {
+            var platform = new Module[] {
                 game, typeof(Godot.GodotObject).Module, typeof(object).Module,
                 typeof(System.Linq.Enumerable).Module, typeof(System.Text.Json.JsonSerializer).Module,
                 typeof(System.Text.RegularExpressions.Regex).Module
-            }, active, CommonCodePlan.Ids);
-            if(_modules[0]!=game)throw new InvalidOperationException("Game changed");
+            };
+            _modules=MatchActive(platform,active,CommonCodePlan.Ids);
+            _index=new AdaptiveMap(platform,active);
+            _adaptive=AdaptiveCapture.Load(_index,out _captureAvailable);
             foreach(var m in _modules)if(m==null)_missing++;
             _existing = new HashSet<ushort>(CombatCodeProfile.Rows);
-            _baseCount = CombatCodeProfile.Rows.Length;
-            _total = _baseCount + CommonCodePlan.Jobs.Length/2;
+            _baseCount = _modules[0]==game && CombatCodeProfile.Matches(game.ModuleVersionId) ? CombatCodeProfile.Rows.Length : 0;
+            _staticCount = _baseCount + CommonCodePlan.Jobs.Length/2;
+            _total = _staticCount + _adaptive.Length;
             _types = new Type[CommonCodePlan.TypeCount+1];
             LoadTypes();
         }
@@ -88,7 +95,7 @@ namespace Sts2PerfCompatFix {
             int[] entries = CommonCodePlan.Types;
             int p = 0;
             for (int i = 1; i < _types.Length; i++) {
-                if (CombatCodeWarmup.Stopping) return;
+                if (!CombatCodeWarmup.WaitForSlot(0)) return;
                 int code = entries[p++], count = entries[p++], at = p;
                 p += count;
                 if (count<0 || count>8 || p>entries.Length)throw new InvalidOperationException("Type table");
@@ -129,37 +136,60 @@ namespace Sts2PerfCompatFix {
             return CombatCodeWarmup.Eligible(method) ? method : null;
         }
 
-        private void Work() {
+        private void Work(int lane) {
             // A worker failure cannot unwind the game process.
-            try { WorkBlocks(); }
+            try { WorkBlocks(lane); }
             catch(Exception) { Interlocked.Increment(ref _errors); }
         }
 
-        private void WorkBlocks() {
+        // Merge stores new observations first. Give the user's recent combat code
+        // an early turn even when leaving the menu before the common plan finishes.
+        // Interleave the two ordered streams until one runs out, then drain the other.
+        internal static int JobAt(int ticket,int standard,int learned) {
+            int paired=Math.Min(standard,learned);
+            if(ticket<2*paired)
+                return (ticket>>1)+((ticket&1)==0 ? standard : 0);
+            return ticket-paired+(standard<learned ? standard : 0);
+        }
+
+        private void WorkBlocks(int lane) {
             int original=0, extra=0, generic=0, mods=0, missed=0, failed=0;
-            const int block=12;
-            while(!CombatCodeWarmup.Stopping) {
-                int start=Interlocked.Add(ref _next, block)-block;
-                if(start>=_total)break;
-                for (int i=start; i<Math.Min(start+block,_total); i++) {
-                    if(CombatCodeWarmup.Stopping)break;
-                    int entry=i-_baseCount;
-                    int code=entry<0 ? CombatCodeProfile.Rows[i] : CommonCodePlan.Jobs[entry*2];
-                    int type=entry<0 ? 0 : CommonCodePlan.Jobs[entry*2+1];
-                    if (entry>=0 && type==0 && code<=ushort.MaxValue && _existing.Contains((ushort)code))continue;
+            int prepared=0,closed=0,ignored=0,absent=0;
+            while(CombatCodeWarmup.WaitForSlot(lane)) {
+                int ticket = Interlocked.Increment(ref _next) - 1;
+                if(ticket >= _total) break;
+                int i=JobAt(ticket,_staticCount,_adaptive.Length);
+                if(i>=_staticCount) {
                     try {
-                        var owner=_types[type];
-                        if(type!=0 && owner==null) {missed++;continue;}
-                        var method=Resolve(_modules[code>>24], code&0xFFFFFF, owner);
-                        if (method==null) {missed++;continue;}
-                        if(CombatCodeWarmup.Stopping)break;
-                        RuntimeHelpers.PrepareMethod(method.MethodHandle);
-                        if(entry<0)original++;
-                        else {extra++;if(type!=0)generic++;if((code>>24)>=ModSlot)mods++;}
-                    } catch (Exception) { failed++; }
+                        var target=_index.Decode(_adaptive[i-_staticCount]);
+                        if(target==null) {absent++;continue;}
+                        if(!CombatCodeWarmup.WaitForSlot(0))break;
+                        RuntimeHelpers.PrepareMethod(target.MethodHandle);
+                        prepared++;
+                        if(target.IsGenericMethod)closed++;
+                    } catch(Exception) {ignored++;}
+                    continue;
                 }
+                int entry=i-_baseCount;
+                int code=entry<0 ? CombatCodeProfile.Rows[i] : CommonCodePlan.Jobs[entry*2];
+                int type=entry<0 ? 0 : CommonCodePlan.Jobs[entry*2+1];
+                if (entry>=0 && _baseCount!=0 && type==0 && code<=ushort.MaxValue && _existing.Contains((ushort)code))continue;
+                try {
+                    var owner=_types[type];
+                    if(type!=0 && owner==null) {missed++;continue;}
+                    var method=Resolve(_modules[code>>24], code&0xFFFFFF, owner);
+                    if (method==null) {missed++;continue;}
+                    if(!CombatCodeWarmup.WaitForSlot(0))break;
+                    RuntimeHelpers.PrepareMethod(method.MethodHandle);
+                    if(entry<0)original++;
+                    else {extra++;if(type!=0)generic++;if((code>>24)>=ModSlot)mods++;}
+                } catch (Exception) { failed++; }
             }
-            if(original+extra>0)Interlocked.Increment(ref _started);
+            Interlocked.Add(ref _learned,prepared);
+            Interlocked.Add(ref _closed,closed);
+            Interlocked.Add(ref _ignored,ignored);
+            Interlocked.Add(ref _absent,absent);
+            if(original+extra+prepared>0)Interlocked.Increment(ref _started);
             Interlocked.Add(ref _base,original);
             Interlocked.Add(ref _extra,extra);
             Interlocked.Add(ref _generic,generic);
@@ -168,23 +198,39 @@ namespace Sts2PerfCompatFix {
             Interlocked.Add(ref _errors,failed);
         }
 
-        internal string Prepare(int limit,long start) {
+        internal static string Summary(bool available,int history,int learned,int skipped,int standard,
+            int threads,double ms,bool cancelled,int errors) {
+            return string.Format(CultureInfo.InvariantCulture,
+                "CodeWarmup adaptive={0} history={1} learned={2} historySkipped={3} remaining={4} standard={5} threads={6} elapsedMs={7:F1} cancelled={8} errors={9}",
+                available ? "on" : "unavailable",history,learned,skipped,history-learned-skipped,
+                standard,threads,ms,cancelled,errors);
+        }
+
+        internal string Prepare(int limit,long start,out string summary) {
             // This runs on the existing low priority worker. Only that
             // worker waits for peers. The game thread never waits for us.
             var peers=new List<Thread>(Math.Max(0,limit-1));
             for(int i=1;i<limit && !CombatCodeWarmup.Stopping;i++) {
                 try {
-                    var t=new Thread(Work) { IsBackground=true, Priority=ThreadPriority.BelowNormal, Name="Smoother shared JIT" };
+                    int lane=i;
+                    var t=new Thread(delegate() { Work(lane); }) { IsBackground=true, Priority=ThreadPriority.BelowNormal, Name="Smoother shared JIT" };
                     t.Start();
                     peers.Add(t);
                 } catch (Exception) { break; }
             }
-            Work();
+            Work(0);
+            // Lane zero runs until the queue is exhausted. Peers that hold a
+            // ticket must be allowed to finish it before the summary is made.
+            CombatCodeWarmup.DrainPeers();
             foreach(var t in peers)t.Join();
+            double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            bool cancelled=CombatCodeWarmup.Stopping;
+            summary=Summary(_captureAvailable,_adaptive.Length,_learned,_absent+_ignored,
+                _base+_extra,_started,ms,cancelled,_errors);
             return string.Format(CultureInfo.InvariantCulture,
-                "CodeWarmup prepared={0} skip={1} cancelled={2} error={3} elapsed={4:F1} common={5} generic={6} threads={7} unsupportedTypes={8} modJobs={9} missingModules={10}",
-                _base,_miss,CombatCodeWarmup.Stopping,_errors==0?"none":_errors.ToString(CultureInfo.InvariantCulture),
-                Stopwatch.GetElapsedTime(start).TotalMilliseconds,_extra,_generic,_started,_typeMiss,_modJobs,_missing);
+                "CodeWarmup prepared={0} skip={1} cancelled={2} error={3} elapsed={4:F1} common={5} generic={6} threads={7} unsupportedTypes={8} modJobs={9} missingModules={10} learned={11} closed={12} absent={13} ignored={14}",
+                _base,_miss,cancelled,_errors==0?"none":_errors.ToString(CultureInfo.InvariantCulture),
+                ms,_extra,_generic,_started,_typeMiss,_modJobs,_missing,_learned,_closed,_absent,_ignored);
         }
     }
 }

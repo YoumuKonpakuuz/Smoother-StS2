@@ -28,6 +28,7 @@ namespace Sts2PerfCompatFix {
         // Release only our references. In particular, never call Dispose on a
         // font or a scene the resource loader may also have handed to a mod.
         internal static void Release() {
+            CombatTextureReuse.Release();
             var held = _held;
             _held = null;
             if (held == null) return;

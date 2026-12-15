@@ -266,16 +266,20 @@ namespace Sts2PerfCompatFix {
             }
         }
 
+        internal static bool UsedLoaderThisFrame { get; private set; }
+
         public static void PumpFrame(double elapsedSinceInitMs) {
+            UsedLoaderThisFrame = false;
             if (!_initialized || !CompatConfig.EnableSpirePokerFxWarmup) return;
             if (_engine.IsHalted && _engine.OwnedPendingCount == 0) return;
             if (elapsedSinceInitMs < 3000.0) return;
             if (!MainThreadFrameClock.IsReadyOnCurrentThread) return;
 
-            bool canWarm = ActivityTracker.IsSafeToWarm(IsIdleMainMenuSafe());
+            bool canWarm = ActivityTracker.IsSafeToWarm(IsIdleHostSafe());
             if (!canWarm && _engine.OwnedPendingCount == 0 && !_engine.AbortRequested) return;
             bool pauseNewWork = !canWarm;
             bool haltedNow = _engine.StepFrame(_host, pauseNewWork);
+            UsedLoaderThisFrame = _engine.UsedLoaderThisFrame;
             if (haltedNow) {
                 _trackNewActivities = false;
                 WarmupActivityGate.TrackSpirePokerActivities = false;
@@ -301,26 +305,48 @@ namespace Sts2PerfCompatFix {
             }
         }
 
-        internal static bool IsIdleMainMenuSafe() {
+        // Instance creates an unparented loader if the singleton is missing.
+        // Older builds without this field still use the normal menu checks.
+        private static readonly FieldInfo AssetLoaderField =
+            typeof(NAssetLoader).GetField("_instance", BindingFlags.NonPublic | BindingFlags.Static);
+
+        internal static bool IsIdleHostSafe() {
             if (WarmupActivityGate.CombatSetupDepth > 0) return false;
             try {
-                // Most frames are in a run. Rule those out before reflection or native calls.
                 RunManager run = RunManager.Instance;
-                if (run != null && (run.IsInProgress || run.IsChangingRooms)) return false;
+                if (run != null && run.IsChangingRooms) return false;
+                var combat = CombatManager.Instance;
+                if (combat != null && (combat.IsInProgress || combat.IsStarting)) return false;
                 if (IsCombatRoomActiveSafe()) return false;
                 NGame g = NGame.Instance;
                 if (g == null || !GodotObject.IsInstanceValid(g)) return false;
-                if (g.GameStartupComplete == null || !g.GameStartupComplete.IsCompleted) return false;
-                if (g.CurrentRunNode != null) return false;
-                if (g.MainMenu == null || !GodotObject.IsInstanceValid(g.MainMenu) || !g.MainMenu.IsInsideTree()) return false;
-                if (CombatManager.Instance != null && (CombatManager.Instance.IsInProgress || CombatManager.Instance.IsStarting)) return false;
-                return true;
+                var startup = g.GameStartupComplete;
+                if (startup == null || !startup.IsCompletedSuccessfully) return false;
+                if (IsAssetLoaderBusy()) return false;
+                if (run != null && run.IsInProgress) {
+                    // A quick start can skip the entire menu window. Resume only
+                    // in a settled single-player room, never during combat or travel.
+                    if (!WarmupActivityGate.IsReady || g.Transition.InTransition) return false;
+                    var node = g.CurrentRunNode;
+                    if (node == null || !GodotObject.IsInstanceValid(node) || !node.IsInsideTree()) return false;
+                    var state = run.DebugOnlyGetState();
+                    return state != null && state.Players.Count == 1 && state.CurrentRoom != null &&
+                        !(state.CurrentRoom is MegaCrit.Sts2.Core.Rooms.CombatRoom);
+                }
+                return g.CurrentRunNode == null && g.MainMenu != null &&
+                    GodotObject.IsInstanceValid(g.MainMenu) && g.MainMenu.IsInsideTree();
             } catch {
                 return false;
             }
         }
 
-        private static bool IsCombatRoomActiveSafe() {
+        internal static bool IsAssetLoaderBusy() {
+            if (AssetLoaderField == null) return false;
+            var loader = AssetLoaderField.GetValue(null) as NAssetLoader;
+            return loader != null && GodotObject.IsInstanceValid(loader) && loader.IsProcessing();
+        }
+
+        internal static bool IsCombatRoomActiveSafe() {
             try {
                 if (!_combatRoomPropChecked) {
                     _combatRoomPropChecked = true;

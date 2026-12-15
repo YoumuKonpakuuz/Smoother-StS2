@@ -74,6 +74,9 @@ namespace Sts2PerfCompatFix {
             }
         }
 
+        // Ownership can persist while the game is busy. Only actual loader
+        // work on this frame should defer another preload queue.
+        internal bool UsedLoaderThisFrame { get; private set; }
         public int RequestLoadedCount { get; private set; }
         public int AlreadyValidCacheCount { get; private set; }
         public int WarmCommittedCount { get; private set; }
@@ -129,6 +132,7 @@ namespace Sts2PerfCompatFix {
         /// Returns true on the transition frame where the engine first halts (<see cref="IsHalted"/> becomes true).
         /// </summary>
         public bool StepFrame(IWarmupHost host, bool pauseNewWork) {
+            UsedLoaderThisFrame = false;
             if (_halted || host == null) return false;
 
             bool haltedNow = false;
@@ -167,6 +171,7 @@ namespace Sts2PerfCompatFix {
                         _states[idx] = WarmItemState.Skipped;
                         WarmFailedCount++;
 
+                        UsedLoaderThisFrame = true;
                         long g0 = host.GetTimestamp();
                         try {
                             host.LoadThreadedGet(path);
@@ -192,6 +197,7 @@ namespace Sts2PerfCompatFix {
                     i--;
 
                     object loaded;
+                    UsedLoaderThisFrame = true;
                     long tGetStart = host.GetTimestamp();
                     long tGet;
                     try {
@@ -294,6 +300,7 @@ namespace Sts2PerfCompatFix {
                         continue;
                     }
 
+                    UsedLoaderThisFrame = true;
                     if (host.RequestThreadedLoad(path)) {
                         _states[idx] = WarmItemState.Loading;
                         _ownership[idx] = WarmRequestOwnership.OwnedInFlight;

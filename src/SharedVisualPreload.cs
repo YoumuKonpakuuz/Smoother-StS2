@@ -1250,16 +1250,16 @@ namespace Sts2PerfCompatFix {
             bool runActive = IsRunPortraitActive;
 
             if (!combatActive && _coordinator.HasScopePendingCleanupWork(PreloadRetentionScope.Combat)) {
-                bool yieldDisabled = SpirePokerVfxWarmup.OwnedPendingCount > 0;
+                bool yieldDisabled = SpirePokerVfxWarmup.UsedLoaderThisFrame;
                 _coordinator.DrainScopeWhenDisabledBounded(PreloadRetentionScope.Combat, yieldDisabled);
             }
             if (!runActive && _coordinator.HasScopePendingCleanupWork(PreloadRetentionScope.RunExternalPortrait)) {
-                bool yieldDisabled = SpirePokerVfxWarmup.OwnedPendingCount > 0;
+                bool yieldDisabled = SpirePokerVfxWarmup.UsedLoaderThisFrame;
                 _coordinator.DrainScopeWhenDisabledBounded(PreloadRetentionScope.RunExternalPortrait, yieldDisabled);
             }
             if (!combatActive && !runActive) {
                 if (_coordinator.HasPendingCleanupWork) {
-                    bool yieldDisabled = SpirePokerVfxWarmup.OwnedPendingCount > 0;
+                    bool yieldDisabled = SpirePokerVfxWarmup.UsedLoaderThisFrame;
                     _coordinator.DrainWhenDisabledBounded(yieldDisabled);
                 }
                 return;
@@ -1267,15 +1267,16 @@ namespace Sts2PerfCompatFix {
 
             if (!_coordinator.NeedsPump) return;
 
-            // Stagger new preload submissions while SpirePoker startup warmup has pending requests OR
-            // (when RunExternalPortraitWarmup is active) while non-diagnostic WarmupActivityGate reports busy preload/save/combat setup.
+            // Yield only on a frame that actually used the loader. Paused requests can span a whole run,
+            // so pending ownership alone must not block combat art. Keep the preload/save/setup gate.
             bool busyGate = runActive && WarmupActivityGate.IsBusyForBackgroundWarmup;
-            bool yield = SpirePokerVfxWarmup.OwnedPendingCount > 0 || busyGate;
+            bool yield = SpirePokerVfxWarmup.UsedLoaderThisFrame || busyGate;
             _coordinator.PumpFrame(yield, combatActive, runActive);
         }
 
         public static void OnCombatSetup(CombatState state) {
             if (!IsActive || state == null) return;
+            CombatTextureReuse.Begin();
             _coordinator.InvalidateGeneration("CombatSetUp");
             CollectActiveCombatCandidates(state);
         }
@@ -1286,6 +1287,7 @@ namespace Sts2PerfCompatFix {
         }
 
         public static void OnCombatEnded() {
+            CombatTextureReuse.End();
             if (!IsActive) return;
             _coordinator.InvalidateGeneration("CombatEnded");
         }
@@ -1298,6 +1300,7 @@ namespace Sts2PerfCompatFix {
         }
 
         public static void OnRunCleanedUp(string reason) {
+            CombatTextureReuse.Release();
             WarmupActivityGate.TrackRunPortraitActivities = false;
             if (_coordinator.HasScopePendingCleanupWork(PreloadRetentionScope.RunExternalPortrait)) {
                 _coordinator.InvalidateRunGeneration(reason ?? "RunCleanedUp");

@@ -452,6 +452,15 @@ namespace Sts2PerfCompatFix.Tests {
                         CombatHookSubscriptionDelegate activeFusedDel = (CombatHookSubscriptionDelegate)delField.GetValue(tempFusedEntry);
                         CombatHookSubscriptionDelegate activeCardModDel = (CombatHookSubscriptionDelegate)delField.GetValue(origBaseLibEntry);
 
+                        var handCards = (List<CardModel>)GetField(hand, "_cards");
+                        int fusedIndex = handCards.IndexOf(fusedCard);
+                        handCards.RemoveAt(fusedIndex);
+                        try {
+                            Assert(new List<AbstractModel>(origFusedDel(combatState)).Count == 0 &&
+                                new List<AbstractModel>(activeFusedDel(combatState)).Count == 0 &&
+                                CombatModSubscribersAdapter.GetStatsSnapshot().FusedSkipCount > 0,
+                                "Empty fused-card scan must actually use the fast path");
+                        } finally { handCards.Insert(fusedIndex, fusedCard); }
                         List<AbstractModel> origFusedRes = new List<AbstractModel>(origFusedDel(combatState));
                         List<AbstractModel> fastFusedRes = new List<AbstractModel>(activeFusedDel(combatState));
                         Assert(fastFusedRes.Count == origFusedRes.Count && fastFusedRes.Count == 1

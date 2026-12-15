@@ -455,7 +455,7 @@ namespace Sts2PerfCompatFix {
             delField.SetValue(subscriberEntry, new CombatHookSubscriptionDelegate(FusedCardChildrenFastFilter));
             _fusedInstalled = true;
             _fusedStatusTag = hasExtRetained ? "Active(FastScan+ExtRetained)" : "Active(ZeroFusedFastSkip)";
-            EmitInfo("[Sts2PerfCompatFix] FusedCard combat subscriber fast-skip installed (lazy yield preserved when present, extRetained=" + hasExtRetained + ").");
+            EmitInfo("[Sts2PerfCompatFix] FusedCard combat subscriber fast-skip installed (original collector retained on match, extRetained=" + hasExtRetained + ").");
         }
 
         private static bool IsFusedCardType(CardModel card) {
@@ -776,6 +776,44 @@ namespace Sts2PerfCompatFix {
             return true;
         }
 
+        // No side effects or unrelated sources may be bypassed on an empty scan.
+        private static bool VerifyFusedListBody(List<CodeInstruction> body, Type fused,
+            MethodInfo players, MethodInfo piles, MethodInfo cards, MethodInfo enchantment) {
+            var ctor = typeof(List<AbstractModel>).GetConstructor(Type.EmptyTypes);
+            var add = typeof(List<AbstractModel>).GetMethod("Add", new Type[] { typeof(AbstractModel) });
+            var state = ResolveGetter(typeof(Player), "PlayerCombatState");
+            int lists = 0, adds = 0;
+            bool seenFused = false;
+            foreach (CodeInstruction ci in body) {
+                if (ci.opcode == OpCodes.Newobj) {
+                    if (!object.Equals(ci.operand, ctor)) return false;
+                    lists++;
+                } else if (ci.opcode == OpCodes.Isinst && object.Equals(ci.operand, fused)) {
+                    seenFused = true;
+                } else if (ci.opcode == OpCodes.Call || ci.opcode == OpCodes.Callvirt) {
+                    MethodInfo m = ci.operand as MethodInfo;
+                    if (m == null) return false;
+                    if (IlGuardHelper.MethodEquals(m, add)) {
+                        if (!seenFused) return false;
+                        adds++;
+                        continue;
+                    }
+                    if (IlGuardHelper.MethodEquals(m, players) || IlGuardHelper.MethodEquals(m, state) ||
+                        IlGuardHelper.MethodEquals(m, piles) || IlGuardHelper.MethodEquals(m, cards) ||
+                        IlGuardHelper.MethodEquals(m, enchantment)) continue;
+                    Type owner = m.DeclaringType;
+                    if (owner == typeof(IDisposable) || owner == typeof(System.Collections.IEnumerator) ||
+                        owner == typeof(List<CardModel>.Enumerator) ||
+                        (owner == typeof(List<CardModel>) && m.Name == "GetEnumerator")) continue;
+                    if (owner != null && owner.IsGenericType && (owner.GetGenericTypeDefinition() == typeof(IEnumerable<>) ||
+                        owner.GetGenericTypeDefinition() == typeof(IEnumerator<>))) continue;
+                    return false;
+                } else if (ci.opcode == OpCodes.Stfld || ci.opcode == OpCodes.Stsfld ||
+                    ci.opcode == OpCodes.Calli || ci.opcode == OpCodes.Newarr) return false;
+            }
+            return lists == 1 && adds == 1;
+        }
+
         internal static bool VerifyFusedCardCollectChildMorphology(
             MethodInfo method,
             Type fusedCardType,
@@ -786,17 +824,18 @@ namespace Sts2PerfCompatFix {
             moveNextMethod = null;
             reason = null;
             IteratorStateMachineAttribute attr = Attribute.GetCustomAttribute(method, typeof(IteratorStateMachineAttribute), false) as IteratorStateMachineAttribute;
-            if (attr == null || attr.StateMachineType == null) {
-                reason = "FusedIteratorAttrMissing";
-                return false;
-            }
-            moveNextMethod = attr.StateMachineType.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-            if (moveNextMethod == null) {
-                reason = "FusedMoveNextMissing";
-                return false;
+            // Older releases yield each enchantment. Newer releases build a
+            // concrete list in the subscriber. Inspect the actual body in each case.
+            if (attr != null) {
+                if (attr.StateMachineType != null)
+                    moveNextMethod = attr.StateMachineType.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                if (moveNextMethod == null) {
+                    reason = "FusedMoveNextMissing";
+                    return false;
+                }
             }
 
-            List<CodeInstruction> il = ReadOriginalInstructions(moveNextMethod, instructionReader);
+            List<CodeInstruction> il = ReadOriginalInstructions(moveNextMethod ?? method, instructionReader);
             if (il == null || il.Count < 30) {
                 reason = "FusedMoveNextTooSmall";
                 return false;
@@ -815,6 +854,11 @@ namespace Sts2PerfCompatFix {
             bool hasPlayers = false;
             bool hasAllPiles = false;
             bool hasCards = false;
+            bool eager = moveNextMethod == null;
+            if (eager && !VerifyFusedListBody(il, fusedCardType, csPlayers, pcsAllPiles, pileCards, cardEnchantment)) {
+                reason = "FusedListMorphologyMismatch";
+                return false;
+            }
             bool hasIsInstFused = false;
             bool hasSourceCards = false;
             bool hasEnchantment = false;

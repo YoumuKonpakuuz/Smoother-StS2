@@ -43,7 +43,10 @@ if ($ReleasePackage -and $SkipTests) {
     throw "ReleasePackage mode forbids -SkipTests."
 }
 
-Write-Host "=== Sts2PerfCompatFix 1.0.0-beta.8 Build & Verification ==="
+$project = [xml](Get-Content -LiteralPath (Join-Path $root "Sts2PerfCompatFix.csproj") -Raw -Encoding UTF8)
+$expectedVersion = [string]$project.SelectSingleNode("/Project/PropertyGroup/Version").InnerText
+if ([string]::IsNullOrWhiteSpace($expectedVersion)) { throw "Missing project version." }
+Write-Host "=== Sts2PerfCompatFix $expectedVersion Build & Verification ==="
 Write-Host "Project Root : $root"
 Write-Host "Game Managed : $ManagedDir (read-only)"
 Write-Host "BaseLib Dir  : $BaseLibDir (read-only)"
@@ -420,10 +423,13 @@ if ($ReleasePackage) {
         if ($manifestParsed.id -ne "Sts2PerfCompatFix" -or
             $manifestParsed.name -ne "综合模组优化" -or
             $manifestParsed.author -ne "Marisa666" -or
-            $manifestParsed.version -ne "1.0.0-beta.8" -or
+            $manifestParsed.version -cne $expectedVersion -or
+            [System.Diagnostics.FileVersionInfo]::GetVersionInfo($stageDll).ProductVersion -cne $expectedVersion -or
+            $manifestParsed.min_game_version -cne "0.113.1" -or
+            $manifestParsed.affects_gameplay -ne $false -or
             $manifestParsed.has_pck -ne $false -or
             $manifestParsed.has_dll -ne $true -or
-            $manifestParsed.dependencies.Count -lt 1 -or
+            $manifestParsed.dependencies.Count -ne 1 -or
             $manifestParsed.dependencies[0].id -ne "BaseLib" -or
             $manifestParsed.dependencies[0].min_version -ne "3.4.8") {
             throw "ReleasePackage gate failed: Sts2PerfCompatFix.json metadata mismatch."
@@ -453,7 +459,7 @@ if ($ReleasePackage) {
         $pkgMeta = [ordered]@{
             builtAt = (Get-Date).ToString("o")
             packageDir = $pkgManifestLabel
-            version = "1.0.0-beta.8"
+            version = $expectedVersion
             dllSha256 = $stageDllHash
             dllBytes = (Get-Item (Join-Path $finalPkgDir "Sts2PerfCompatFix.dll")).Length
             helperSha256 = $helperHash

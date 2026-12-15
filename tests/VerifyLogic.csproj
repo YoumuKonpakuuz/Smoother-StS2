@@ -21,6 +21,7 @@
   <ItemGroup>
     <Compile Include="..\src\**\*.cs" />
     <Compile Include="VerifyLogic.cs" />
+    <Compile Include="LegacyConfigCalls.cs" />
     <Compile Include="RegentV112RegressionTests.cs" />
     <Compile Include="Beta3AllocOptimizationTests.cs" />
     <Compile Include="Beta4LongHitchOptimizationTests.cs" />

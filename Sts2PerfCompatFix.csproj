@@ -2,8 +2,9 @@
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <LangVersion>5</LangVersion>
-    <Version>1.0.0-beta.8</Version>
-    <InformationalVersion>1.0.0-beta.8</InformationalVersion>
+    <Version>1.0.0</Version>
+    <!-- Keep Git checkouts and unpacked source builds byte-identical. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ImplicitUsings>false</ImplicitUsings>
     <Nullable>disable</Nullable>
     <Deterministic>true</Deterministic>

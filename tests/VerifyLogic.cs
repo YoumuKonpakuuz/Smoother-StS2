@@ -535,10 +535,15 @@ namespace Sts2PerfCompatFix.Tests {
                 return 0;
             }
 
-            Console.WriteLine("=== Sts2PerfCompatFix 1.0.0-beta.8 Verification (.NET 9 Test Suite) ===");
+            Console.WriteLine("=== Sts2PerfCompatFix " + CompatConfig.ModVersion + " Verification (.NET 9 Test Suite) ===");
+            RunTest("CombatTextures_Bounds", TestTextureBounds);
             RunTest("RunAssets_PackBoundaries", TestRunAssetPaths);
             RunTest("RenderExit_StaticModOnly", TestModDrawExit);
             RunTest("CommonPlan_ClosedTypes_NoInvocation", TestCommonPlan);
+            RunTest("Adaptive_PortableMethodMetadata", TestAdaptiveMetadata);
+            RunTest("Adaptive_InterleaveOrderedAndComplete", TestJobOrder);
+            RunTest("Adaptive_PauseResumeAndDrain", TestCompileBudget);
+            RunTest("Adaptive_BoundedCacheRecovery", TestAdaptiveStorage);
             RunTest("LegacyTrackInput_DiscardedReturnOnly", TestLegacyTrackInput);
             RunTest("R01_QuickRestart_RealExecutionBoundaryAndRestartAsync", TestR01QuickRestartExecutionBoundary);
             RunTest("R01_QuickRestartCache_OwnerProfileAndEdgeCases", TestQuickRestartCacheStateMachine);
@@ -566,6 +571,7 @@ namespace Sts2PerfCompatFix.Tests {
             RunTest("B23_R03_ProdLocalWriteHooks_Dedup_Leaf_Threads_And_Sts2Sigs", TestB23_R03_ProdLocalWriteDedupLeafAndThreads);
             RunTest("B23_R02_ProdFinalizeHooks_PerItemVsCall_Unsplit_And_PatchOrder", TestB23_R02_ProdFinalizeObsPerItemVsCallAndPatchOrder);
             RunTest("Slim_BaseLib_PerfModConfig_MetadataAndDefaults", TestSlimBaseLibPerfModConfigMetadataAndDefaults);
+            RunTest("Display_ExclusivePreferenceAndTarget", TestFullscreenPreference);
             RunTest("Beta_Legacy_BaseLib_Config_Migration", TestBetaLegacyConfigMigration);
             RunTest("Beta_Package_Hygiene_Gate_Negative_Cases", TestWorkshopPackageHygieneGate);
             RunTest("Package_SignatureIndexesAndTextHeaps", TestManagedTextBoundaries);
@@ -825,6 +831,9 @@ namespace Sts2PerfCompatFix.Tests {
             RunTest("Beta3_Config_ExperimentalDefaultsAndLocalization", Beta3AllocOptimizationTests.TestConfigExperimentalDefaultsAndLocalization);
             RunTest("Beta3_C3_CombatModSubscribers_RealBaseLibCloneSaveAndLazy", Beta3AllocOptimizationTests.TestC3CombatModSubscribers);
             RunTest("Beta4_Config_ExperimentalDefaultsAndLocalization", Beta4LongHitchOptimizationTests.TestConfigAndLocalization);
+            RunTest("Portrait_TypeScopedPrefixes", Beta4LongHitchOptimizationTests.TestPortraitTypeScope);
+            RunTest("Portrait_OnlyLiteralIdentityTranspiler", Beta4LongHitchOptimizationTests.TestPassThroughGuard);
+            RunTest("Diagnostics_DetailedDrawTiming", CheckObservedDrawInterval);
             RunTest("Beta4_B1_RunExternalPortraitWarmup_DualScopeGuardsAndRaces", Beta4LongHitchOptimizationTests.TestB1RunExternalPortraitWarmup);
             RunTest("Beta4_SpirePoker43AssetListAndMissingSkip", Beta4LongHitchOptimizationTests.TestSpirePoker43AssetListAndMissingSkip);
             RunTest("Current_Lookup_Shape", delegate {
@@ -1173,6 +1182,42 @@ namespace Sts2PerfCompatFix.Tests {
             }
         }
 
+        private static void CheckObservedDrawInterval() {
+            var timer = new DrawClock();
+            var detail = new System.Text.StringBuilder();
+            DrawInterval sample;
+            if (timer.Read(5, 10, out sample) != LightBand.Unknown || sample.Complete)
+                throw new InvalidOperationException("Missing signal pair");
+            timer.Pre(25);
+            timer.Post(85);
+            if (timer.Read(20, 90, out sample) != LightBand.Render || !sample.Complete ||
+                sample.Before != 5 || sample.Draw != 60 || sample.After != 5)
+                throw new InvalidOperationException("Bad phase lengths");
+            sample.AppendTo(detail, 0.5);
+            if (detail.ToString() != " | DrawSplit(before=2.50ms,draw=30.00ms,after=2.50ms)")
+                throw new InvalidOperationException("Bad interval report");
+            detail.Clear();
+            timer.Pre(100); timer.Pre(110); timer.Post(115);
+            if (timer.Read(95, 116, out sample) != LightBand.Unknown || sample.Complete)
+                throw new InvalidOperationException("Duplicate pre");
+            sample.AppendTo(detail,1);
+            if (detail.Length != 0) throw new InvalidOperationException("Invalid interval reported");
+            timer.Pre(125); timer.Post(150);
+            if (timer.Read(120, 145, out sample) != LightBand.Unknown || sample.Complete)
+                throw new InvalidOperationException("Out-of-range post");
+            timer.Post(160); timer.Pre(161);
+            if (timer.Read(155, 165, out sample) != LightBand.Unknown || sample.Complete)
+                throw new InvalidOperationException("Reversed signals");
+            timer.Pre(166); timer.Post(167); timer.Post(168);
+            if (timer.Read(165, 170, out sample) != LightBand.Unknown || sample.Complete)
+                throw new InvalidOperationException("Duplicate post");
+            timer.Pre(171); timer.Post(172);
+            if (timer.Read(150, 175, out sample) != LightBand.Before || sample.Draw != 1)
+                throw new InvalidOperationException("Failed to recover");
+            if (timer.Read(175, 180, out sample) != LightBand.Unknown || sample.Complete)
+                throw new InvalidOperationException("Reused stale signals");
+        }
+
         private static void RunTest(string name, Action body) {
             try {
                 body();
@@ -1215,9 +1260,131 @@ namespace Sts2PerfCompatFix.Tests {
             public static int Body(T item) { commonBodyEntered++;return 43; }
             public static void Generic<V>() { commonBodyEntered++; }
         }
+        private static void TestAdaptiveMetadata() {
+            var core=typeof(object).Module;
+            var linq=typeof(System.Linq.Enumerable).Module;
+            var game=typeof(CombatState).Module;
+            var allowed=new AdaptiveMap(new[]{core,linq,game},new[]{game,linq});
+            var changed=new AdaptiveMap(new[]{core,linq},null);
+            var methods=new MethodBase[] {
+                typeof(string).GetMethod("Substring",new[]{typeof(int)}),
+                typeof(List<int>).GetConstructor(new[]{typeof(int)}),
+                typeof(Dictionary<int,List<Player>>).GetMethod("TryGetValue"),
+                typeof(System.Linq.Enumerable).GetMethod("Empty").MakeGenericMethod(typeof(Player)),
+                typeof(System.Linq.Enumerable).GetMethod("Empty").MakeGenericMethod(typeof(List<int>))
+            };
+            foreach(var method in methods) {
+                string key=allowed.Encode(method);
+                Assert(key!=null && key.Length<=AdaptiveMap.KeyLimit, "Record closed metadata");
+                var resolved=allowed.Decode(key);
+                Assert(resolved!=null && resolved.MethodHandle==method.MethodHandle && resolved.DeclaringType==method.DeclaringType,
+                    "Restore exact closed method and owner");
+                Assert(allowed.Decode(key+"x")==null && allowed.Decode(key.Substring(0, key.Length-1))==null,"Reject incomplete metadata");
+                Assert(allowed.Decode(Guid.Empty.ToString("N")+key.Substring(32))==null,"Unknown module fails locally");
+                Assert(allowed.Decode(key.Replace("#6","#2"))==null, "Type rows are not method rows");
+            }
+            Assert(changed.Decode(allowed.Encode(methods[2]))==null && changed.Decode(allowed.Encode(methods[3]))==null &&
+                changed.Decode(allowed.Encode(methods[4]))!=null, "Keep unrelated jobs across mod or game updates");
+            Assert(allowed.Encode(typeof(List<>).GetMethod("Clear"))==null && allowed.Encode(typeof(System.Linq.Enumerable).GetMethod("Empty"))==null,
+                "Reject unbound generic definitions");
+            var ownerType=typeof(List<Player>);
+            string foreign=allowed.Encode(ownerType.GetMethod("Clear"));
+            string wrongOwner=allowed.Encode(methods[0]).Split('#')[0]+"#"+foreign.Split('#')[1];
+            Assert(allowed.Decode(wrongOwner)==null,"Unrelated declaring type rejected even in the same assembly");
+            Assert(allowed.Decode(null)==null && allowed.Decode(new string('f',2048))==null && allowed.Decode(new string('[',78))==null,
+                "Bound the input length");
+            string stem=allowed.Encode(methods[0]).Split('#')[0];
+            string nest=stem;
+            for(int i=0;i<10;i++)nest=stem+"["+nest+"]";
+            Assert(allowed.Decode(nest+"#6000001")==null,"Recursion bound");
+        }
+
+        private static void TestCompileBudget() {
+            Assert(CombatCodeWarmup.Slots(3,true,false,false,1000)==0, "combat pauses all lanes");
+            Assert(CombatCodeWarmup.Slots(3,false,true,false,1000)==2, "leave a lane for the loader");
+            Assert(CombatCodeWarmup.Slots(3,false,true,false,0)==1, "slow frame throttles peers");
+            Assert(CombatCodeWarmup.Slots(1,false,true,false,1000)==1, "one lane still works during loading");
+            Assert(CombatCodeWarmup.Slots(3,false,false,true,1000)==1, "in run");
+            Assert(CombatCodeWarmup.Slots(3,false,false,false,0)==1, "no initial wait");
+            Assert(CombatCodeWarmup.Slots(3,false,false,false,200)==3, "idle menu");
+            Assert(CombatCodeWarmup.Slots(1,false,false,false,500)==1, "single lane");
+            var budget = new CompileBudget();
+            var held = new System.Threading.ManualResetEventSlim();
+            var passed = new System.Threading.ManualResetEventSlim();
+            bool first=false, next=false;
+            var worker=new System.Threading.Thread(delegate() {
+                held.Set();
+                first=budget.Wait(0);
+                passed.Set();
+                next=budget.Wait(2);
+            }) { IsBackground=true };
+            worker.Start();
+            try {
+                Assert(held.Wait(2000) && !passed.Wait(30),"held ticket must not run during combat");
+                budget.Set(1);
+                Assert(passed.Wait(2000) && first && !worker.Join(30),"resume held ticket only");
+                budget.Drain();
+                Assert(worker.Join(2000) && !next && budget.Wait(0),"drain idle workers without dropping held tickets");
+            } finally { budget.Close(); }
+            var stop=new CompileBudget();
+            var peer=new System.Threading.Thread(delegate() { next=stop.Wait(1); }) { IsBackground=true };
+            peer.Start();
+            stop.Close();
+            stop.Set(3);
+            Assert(peer.Join(2000) && !next && !stop.Wait(0),"shutdown wakes all workers permanently");
+        }
+
+        private static void TestJobOrder() {
+            foreach(int standard in new[]{0,1,11,12,13,13103})
+                foreach(int learned in new[]{0,1,5,12,13,7249,16384}) {
+                    int common=0, recent=0;
+                    for(int ticket=0;ticket<standard+learned;ticket++) {
+                        int i=CommonPreparation.JobAt(ticket,standard,learned);
+                        if(i<standard) Assert(i==common++, "Common order or duplicate");
+                        else Assert(i==standard+recent++, "History order or duplicate");
+                        if(ticket<2*Math.Min(standard,learned))
+                            Assert(recent-common==(1-(ticket&1)), "Unbalanced cancellation prefix");
+                    }
+                    Assert(common==standard && recent==learned, "Incomplete job stream");
+                }
+        }
+
+        private static void TestAdaptiveStorage() {
+            string folder=Path.Combine(Path.GetTempPath(),"smoother-test-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            string path=Path.Combine(folder,"cache");
+            try {
+                var map=new AdaptiveMap(new[]{typeof(object).Module},null);
+                string k1=map.Encode(typeof(List<int>).GetMethod("Clear"));
+                string k2=map.Encode(typeof(string).GetMethod("Substring",new[]{typeof(int)}));
+                Assert(AdaptiveFile.Read(path).Length==0,"First launch without profile");
+                AdaptiveFile.Write(path,new[]{k1,k2});
+                string[] saved=AdaptiveFile.Read(path);
+                Assert(saved.Length==2 && saved[0]==k1 && saved[1]==k2,"Exact round trip of typed generic records");
+                byte[] initial=File.ReadAllBytes(path);
+                initial[initial.Length-4]^=1;
+                File.WriteAllBytes(path,initial);
+                Assert(AdaptiveFile.Read(path).Length==0,"Checksum mismatch ignored");
+                File.WriteAllText(path,"truncated");
+                Assert(AdaptiveFile.Read(path).Length==0,"Truncation ignored");
+                AdaptiveFile.Write(path,new[]{k2});
+                Assert(AdaptiveFile.Read(path).Length==1 && Directory.GetFiles(folder).Length==1,"Atomic replacement after damage");
+                using(var stream=new FileStream(path,FileMode.Create,FileAccess.Write))stream.SetLength(AdaptiveFile.MaxFile+1L);
+                Assert(AdaptiveFile.Read(path).Length==0,"Oversized file rejected");
+            } finally {
+                if(File.Exists(path))File.Delete(path);
+                Directory.Delete(folder);
+            }
+        }
         private static void TestCommonPlan() {
             var g=typeof(PrepareSentinel<>);
             Module mod=g.Module;
+            string partialWarmup=CommonPreparation.Summary(true,12,5,2,30,3,12.25,true,0);
+            Assert(partialWarmup.Contains("history=12 learned=5 historySkipped=2 remaining=5 standard=30") &&
+                   partialWarmup.Contains("threads=3 elapsedMs=12.") && partialWarmup.Contains("cancelled=True"),
+                   "Cancelled jobs must not count as skipped or completed");
+            Assert(CommonPreparation.Summary(false,0,0,0,5,1,0,false,0).Contains("adaptive=unavailable"),
+                   "An unavailable capture hook must not look like an empty active cache");
             var allowed=CommonPreparation.CheckModules(new[]{mod,mod,null},new[]{mod.ModuleVersionId,Guid.Empty,Guid.Empty});
             Assert(allowed[0]==mod && allowed[1]==null && allowed[2]==null,"An unrelated or absent module is unavailable");
             var core=typeof(object).Module;
@@ -1300,6 +1467,14 @@ namespace Sts2PerfCompatFix.Tests {
                 "A result used by the caller must not be removed");
             Assert(LegacyTrackInput.Rebind(send,current,new HashSet<int>()) == null,
                 "A handler with no broken calls must stay unchanged");
+        }
+
+        private static void TestTextureBounds() {
+            int bytes=CombatTextureReuse.Charge(128,128,0,0);
+            Assert(bytes==98304 && CombatTextureReuse.Charge(128,128,31,(8<<20)-bytes)==bytes,"Last permitted texture");
+            Assert(CombatTextureReuse.Charge(128,128,32,0)==0 && CombatTextureReuse.Charge(128,128,0,(8<<20)-bytes+1)==0,"Ref and byte limits");
+            Assert(CombatTextureReuse.Charge(512,512,0,0)==0 && CombatTextureReuse.Charge(0,1,0,0)==0 &&
+                   CombatTextureReuse.Charge(int.MaxValue,int.MaxValue,0,0)==0,"Unexpected image size");
         }
 
         private static void TestRunAssetPaths() {
@@ -1906,8 +2081,8 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestB104CompatConfigOverrides() {
-            Assert(CompatConfig.ModVersion == "1.0.0-beta.8" && CompatConfig.BatchTag == "beta",
-                "Expected 1.0.0-beta.8 (beta) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
+            Assert(CompatConfig.ModVersion == "1.0.0" && CompatConfig.BatchTag == "release",
+                "Expected 1.0.0 (release) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
 
             CompatConfig.ResetDefaults();
             Assert(CompatConfig.EnableSpirePokerFxWarmup && CompatConfig.EnableSpirePokerAdapter && CompatConfig.EnableQuickRestartAdapter,
@@ -2197,11 +2372,15 @@ namespace Sts2PerfCompatFix.Tests {
             // Frame 1: dispatches pShader & pBrokenNative (2 in flight); skips pre-cached invalid/valid items immediately
             bool done1 = eng.StepFrame(host, false);
             Assert(!done1 && eng.OwnedPendingCount == 2, "2 requests dispatched on frame 1");
+            Assert(eng.UsedLoaderThisFrame, "dispatch should yield the shared loader");
+            eng.StepFrame(host, false);
+            Assert(!eng.UsedLoaderThisFrame && eng.OwnedPendingCount == 2, "polling must not starve combat art");
 
             // Complete pShader cleanly; pBrokenNative fails inside Native.Load and self-null must be rolled back!
             host.StatusMap[pShader] = WarmThreadLoadStatus.Loaded;
             host.StatusMap[pBrokenNative] = WarmThreadLoadStatus.Loaded;
             eng.StepFrame(host, false); // finishes pShader
+            Assert(eng.UsedLoaderThisFrame, "a completed load must share the frame budget");
             eng.StepFrame(host, false); // finishes pBrokenNative + dispatches pLoadFailed & pLostStatus
 
             Assert(eng.WarmCommittedCount == 1, "Only pShader committed cleanly; got=" + eng.WarmCommittedCount);
@@ -2227,6 +2406,7 @@ namespace Sts2PerfCompatFix.Tests {
             host.StatusMap[pOkTex] = WarmThreadLoadStatus.Loaded;
             eng.StepFrame(host, true);
             Assert(!host.NativeCalls.ContainsKey(pOkTex) && eng.OwnedPendingCount == 1, "Combat pause must defer Native.Load cleanly");
+            Assert(!eng.UsedLoaderThisFrame, "a paused load must not hold the combat art queue");
 
             // Resume outside combat -> pOkTex finishes and completes engine cleanly
             bool finished = eng.StepFrame(host, false);
@@ -2958,6 +3138,33 @@ namespace Sts2PerfCompatFix.Tests {
             }
         }
 
+        private static void TestFullscreenPreference() {
+            try {
+                PerfModConfig.ResetStaticDefaultsForTest();
+                CompatConfig.ResetDefaults();
+                Assert(!PerfModConfig.EnableExclusiveFullscreen && !CompatConfig.EnableExclusiveFullscreen,
+                    "Display mode must be opt-in");
+                var sync = typeof(PerfModConfig).GetMethod("SyncToCompatConfig", BindingFlags.Static | BindingFlags.NonPublic);
+                PerfModConfig.EnableExclusiveFullscreen = true;
+                sync.Invoke(null, new object[] { "Test" });
+                Assert(CompatConfig.EnableExclusiveFullscreen, "BaseLib opt-in is observed at startup");
+                int applied, ignored;
+                CompatConfig.ApplyConfigLines(new[] { "EnableExclusiveFullscreen=0" }, out applied, out ignored);
+                Assert(!CompatConfig.EnableExclusiveFullscreen && applied == 1 && ignored == 0,
+                    "Explicit local opt-out takes precedence");
+                CompatConfig.ApplyConfigLines(new[] { "EnableExclusiveFullscreen=unknown" }, out applied, out ignored);
+                Assert(CompatConfig.EnableExclusiveFullscreen && applied == 0 && ignored == 1,
+                    "Malformed override preserves user choice");
+                string error;
+                Assert(MethodLookup.ResolveNonGenericMethodExact(typeof(MegaCrit.Sts2.Core.Nodes.NGame), "ApplyDisplaySettings",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
+                    false, typeof(void), Type.EmptyTypes, out error) != null, "Current display settings entry point");
+            } finally {
+                PerfModConfig.ResetStaticDefaultsForTest();
+                CompatConfig.ResetDefaults();
+            }
+        }
+
         private static void TestSlimBaseLibPerfModConfigMetadataAndDefaults() {
             Type cfgType = typeof(PerfModConfig);
             Assert(cfgType.IsSubclassOf(typeof(BaseLib.Config.SimpleModConfig)),
@@ -2981,6 +3188,7 @@ namespace Sts2PerfCompatFix.Tests {
                 "EnableClaudeFoolOptimization"
             };
             string[] optionalProps = new string[] {
+                "EnableExclusiveFullscreen",
                 "EnableRunExternalPortraitWarmup"
             };
             string[] retiredProps = new string[] {
@@ -3052,7 +3260,7 @@ namespace Sts2PerfCompatFix.Tests {
                 "Crash diagnostics can be enabled independently of other logging.");
             Assert(CrashDiagnostics.SnapshotForIsolation() == "Off:0:0", "Default-off diagnostics do not start a helper.");
 
-            PropertyInfo firstGen = cfgType.GetProperty("EnableHarmonyModuleCache", BindingFlags.Public | BindingFlags.Static);
+            PropertyInfo firstGen = cfgType.GetProperty("EnableSpineReadbackBypass", BindingFlags.Public | BindingFlags.Static);
             object[] genSec = firstGen.GetCustomAttributes(typeof(BaseLib.Config.ConfigSectionAttribute), false);
             Assert(genSec.Length == 1 && ((BaseLib.Config.ConfigSectionAttribute)genSec[0]).Name == "General" &&
                    ((BaseLib.Config.ConfigSectionAttribute)genSec[0]).CollapsedByDefault,
@@ -3064,7 +3272,10 @@ namespace Sts2PerfCompatFix.Tests {
                    ((BaseLib.Config.ConfigSectionAttribute)modSec[0]).CollapsedByDefault,
                 "ModSpecific section must default collapsed");
 
-            PropertyInfo firstRecommended = cfgType.GetProperty("EnableSpineReadbackBypass", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo firstRecommended = cfgType.GetMethod("EnableRecommended", BindingFlags.NonPublic | BindingFlags.Instance);
+            var optionalSection = (BaseLib.Config.ConfigSectionAttribute)Attribute.GetCustomAttribute(
+                cfgType.GetProperty("EnableExclusiveFullscreen"), typeof(BaseLib.Config.ConfigSectionAttribute));
+            Assert(optionalSection.Name == "Optional" && optionalSection.CollapsedByDefault, "Optional display and card art start collapsed");
             object[] recommendedSec = firstRecommended.GetCustomAttributes(typeof(BaseLib.Config.ConfigSectionAttribute), false);
             Assert(recommendedSec.Length == 1 && ((BaseLib.Config.ConfigSectionAttribute)recommendedSec[0]).Name == "Recommended" &&
                    !((BaseLib.Config.ConfigSectionAttribute)recommendedSec[0]).CollapsedByDefault,
@@ -3088,33 +3299,35 @@ namespace Sts2PerfCompatFix.Tests {
             configProperties.SetValue(configShell, new List<PropertyInfo>(allPublicStatic));
             List<MemberInfo> actualMembers = (List<MemberInfo>)filteredMembers.Invoke(configShell, new object[] { cfgType });
             List<string> expectedOrder = new List<string>();
-            expectedOrder.AddRange(optProps);
-            expectedOrder.Insert(2, "EnableRecommended");
+            expectedOrder.Add("EnableRecommended");
             expectedOrder.AddRange(optionalProps);
+            expectedOrder.AddRange(optProps);
             expectedOrder.AddRange(diagProps);
             Assert(actualMembers.Count == expectedOrder.Count, "BaseLib exposes the configured settings in expected order");
             for (int i = 0; i < expectedOrder.Count; i++) {
                 Assert(actualMembers[i].Name == expectedOrder[i], "BaseLib UI member order at " + i + ": " + actualMembers[i].Name);
             }
 
-            MethodInfo applyButton = (MethodInfo)actualMembers[2];
-            var visibility = (BaseLib.Config.ConfigVisibleIfAttribute)Attribute.GetCustomAttribute(applyButton, typeof(BaseLib.Config.ConfigVisibleIfAttribute));
-            Assert(visibility != null && visibility.TargetName == "NeedsRecommended", "Quick action is conditional");
-            MethodInfo needs = cfgType.GetMethod(visibility.TargetName, BindingFlags.Static | BindingFlags.NonPublic);
-            Assert(needs != null && !(bool)needs.Invoke(null, null), "Clean install needs no button press");
+            Assert(!firstRecommended.IsDefined(typeof(BaseLib.Config.ConfigVisibleIfAttribute),false),
+                "The quick action must always remain visible");
+            MethodInfo needs = cfgType.GetMethod("NeedsRecommended", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert(needs != null && !(bool)needs.Invoke(null,null), "Default preset matches a clean install");
+            firstRecommended.Invoke(configShell,null); // already applied, no disk access
             try {
                 PerfModConfig.EnableBasicDiagnostics = true;
+                PerfModConfig.EnableDetailedHitchTrace = true;
+                PerfModConfig.EnableExclusiveFullscreen = true;
                 PerfModConfig.EnableRunExternalPortraitWarmup = true;
-                PerfModConfig.EnableSpineAutoPlayerAdapter = false;
-                foreach (string name in new string[] { "EnableSpineReadbackBypass", "EnableSharedVisualPreload", "EnablePreloadGcThrottle" }) {
-                    cfgType.GetProperty(name).SetValue(null, false, null);
-                    Assert((bool)needs.Invoke(null, null), "Quick action is offered when disabled: " + name);
-                    PerfModConfig.SetRecommended(true);
-                    Assert(!(bool)needs.Invoke(null, null), "All three recommendations applied: " + name);
+                foreach (string name in optProps) {
+                    cfgType.GetProperty(name).SetValue(null,false,null);
+                    Assert((bool)needs.Invoke(null,null), "Detect custom option " + name);
+                    PerfModConfig.ApplyDailyOptimizations();
+                    Assert((bool)cfgType.GetProperty(name).GetValue(null,null) && !(bool)needs.Invoke(null,null),
+                        "Restore recommended option " + name);
                 }
-                Assert(PerfModConfig.EnableBasicDiagnostics && PerfModConfig.EnableRunExternalPortraitWarmup &&
-                    !PerfModConfig.EnableSpineAutoPlayerAdapter && !PerfModConfig.EnableCrashDiagnostics,
-                    "Quick action leaves manual compatibility, cache and diagnostic choices intact");
+                Assert(PerfModConfig.EnableExclusiveFullscreen && PerfModConfig.EnableBasicDiagnostics &&
+                    PerfModConfig.EnableDetailedHitchTrace && PerfModConfig.EnableRunExternalPortraitWarmup &&
+                    !PerfModConfig.EnableCrashDiagnostics, "Preserve optional and troubleshooting settings");
             } finally {
                 PerfModConfig.ResetStaticDefaultsForTest();
             }
@@ -3144,23 +3357,23 @@ namespace Sts2PerfCompatFix.Tests {
             Dictionary<string, string> locZht = PerfModConfig.BuildLocalizedEntries(testPrefix, "zht");
             Dictionary<string, string> locEng = PerfModConfig.BuildLocalizedEntries(testPrefix, "eng");
 
-            int expectedKeys = 1 + 4 + 4 + 3 * allPublicStatic.Length;
+            int expectedKeys = 1 + 5 + 4 + 3 * allPublicStatic.Length;
             Assert(locZhs.Count == expectedKeys && locZht.Count == expectedKeys && locEng.Count == expectedKeys,
-                "Expected localized mod title, four sections, one action and three entries per setting. Got zhs=" + locZhs.Count);
+                "Expected localized mod title, five sections, one action and three entries per setting. Got zhs=" + locZhs.Count);
             string[] retiredLocKeys = new string[] { "EnableAnimeWaifuSilentAdapter", "EnableNecrobinderPortraitsAdapter" };
             for (int r = 0; r < retiredLocKeys.Length; r++) {
                 string slug = testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify(retiredLocKeys[r]);
                 Assert(!locZhs.ContainsKey(slug + ".title") && !locZht.ContainsKey(slug + ".title") && !locEng.ContainsKey(slug + ".title"),
                     "Retired portrait guard key must not be localized: " + retiredLocKeys[r]);
             }
-            Assert(locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableHarmonyModuleCache") + ".title"] == "缓存Mod归属" &&
-                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableGodotStringNameAsciiFastPath") + ".title"] == "优化节点名转换分配逻辑",
+            Assert(locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableHarmonyModuleCache") + ".title"] == "加快模组查找" &&
+                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableGodotStringNameAsciiFastPath") + ".title"] == "加快界面节点查找",
                 "General optimization titles match the approved player-facing wording");
             Assert(locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableRegentFontLookup") + ".title"] == "储君卡面重制（RegentCardsAnimeRework）卡顿优化" &&
                    locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableRegentFxDemandGate") + ".title"] == "万象辉星（RegentFX）按需特效优化" &&
-                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableRichTextSineFastPath") + ".title"] == "波浪文字（RichTextSine）渲染优化" &&
-                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableCombatHookCapacity") + ".title"] == "战斗分配优化" &&
-                   locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableCombatHookCapacity") + ".title"] == "Combat Allocation Optimizations" &&
+                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableRichTextSineFastPath") + ".title"] == "优化波浪文字" &&
+                   locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableCombatHookCapacity") + ".title"] == "减少战斗临时内存分配" &&
+                   locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableCombatHookCapacity") + ".title"] == "Reduce temporary allocations in combat" &&
                    locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpirePokerOptimization") + ".hover.desc"].IndexOf("SpirePoker.log", StringComparison.Ordinal) >= 0 &&
                    locZhs[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpirePokerOptimization") + ".hover.desc"].IndexOf("丢失", StringComparison.Ordinal) >= 0 &&
                    locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpirePokerOptimization") + ".hover.desc"].IndexOf("dropped", StringComparison.Ordinal) >= 0 &&
@@ -3170,7 +3383,7 @@ namespace Sts2PerfCompatFix.Tests {
                    locEng[testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify("EnableSpineReadbackBypass") + ".title"] == "Smoother animations (Spine)",
                 "Consolidated, Regent and recommended option titles and hover wording exist in localization");
             foreach (var table in new[] { locZhs, locZht, locEng }) {
-                foreach (string key in new string[] { "Recommended", "EnableRecommended", "EnableRecommendedAction", "EnablePreloadGcThrottle" }) {
+                foreach (string key in new string[] { "Recommended", "Optional", "EnableRecommended", "EnableRecommendedAction", "EnablePreloadGcThrottle", "EnableExclusiveFullscreen" }) {
                     string slug = testPrefix + MegaCrit.Sts2.Core.Helpers.StringHelper.Slugify(key);
                     Assert(!string.IsNullOrEmpty(table[slug + ".title"]), "Quick setup translation for " + key);
                 }
@@ -3620,7 +3833,7 @@ namespace Sts2PerfCompatFix.Tests {
                 bool hasPck = root.GetProperty("has_pck").GetBoolean();
                 bool hasDll = root.GetProperty("has_dll").GetBoolean();
                 if (id != "Sts2PerfCompatFix" || name != "综合模组优化" || author != "Marisa666" ||
-                    version != "1.0.0-beta.8" || hasPck || !hasDll) {
+                    version != CompatConfig.ModVersion || hasPck || !hasDll) {
                     throw new InvalidOperationException("Manifest metadata validation failed.");
                 }
                 MegaCrit.Sts2.Core.Debug.SemanticVersion parsedVer;
@@ -3889,7 +4102,7 @@ namespace Sts2PerfCompatFix.Tests {
             string tmpDir = Path.Combine(Path.GetTempPath(), "sts2_pkg_gate_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmpDir);
             try {
-                string cleanJson = "{\n  \"id\": \"Sts2PerfCompatFix\",\n  \"name\": \"综合模组优化\",\n  \"author\": \"Marisa666\",\n  \"version\": \"1.0.0-beta.8\",\n  \"has_pck\": false,\n  \"has_dll\": true\n}\n";
+                string cleanJson = "{\n  \"id\": \"Sts2PerfCompatFix\",\n  \"name\": \"综合模组优化\",\n  \"author\": \"Marisa666\",\n  \"version\": \"" + CompatConfig.ModVersion + "\",\n  \"has_pck\": false,\n  \"has_dll\": true\n}\n";
                 System.Text.UTF8Encoding noBom = new System.Text.UTF8Encoding(false);
                 System.Text.UTF8Encoding withBom = new System.Text.UTF8Encoding(true);
 
@@ -5878,6 +6091,99 @@ namespace Sts2PerfCompatFix.Tests {
             }
         }
 
+        // Install a second Harmony owner on the actual game iterator. Check the
+        // factory and its Dispose hook as well as the resulting listener sequence.
+        private static class ForeignListenerPool {
+            private const string Owner = "Sts2PerfCompatFix.VerifyLogic.G3.ForeignPool";
+            private static readonly Dictionary<object, List<AbstractModel>> Loans = new Dictionary<object, List<AbstractModel>>();
+            private static int _rented, _returned;
+
+            private static List<AbstractModel> Rent(int capacity, object iterator) {
+                var list = new List<AbstractModel>(capacity);
+                Loans.Add(iterator, list);
+                _rented++;
+                return list;
+            }
+
+            private static void Release(object __instance) {
+                List<AbstractModel> list;
+                if (!Loans.TryGetValue(__instance, out list)) return;
+                Loans.Remove(__instance);
+                list.Clear();
+                _returned++;
+            }
+
+            private static IEnumerable<CodeInstruction> ReplaceConstructor(IEnumerable<CodeInstruction> instructions) {
+                var code = new List<CodeInstruction>(instructions);
+                var ctor = typeof(List<AbstractModel>).GetConstructor(new[] { typeof(int) });
+                int index = code.FindIndex(x => x.opcode == OpCodes.Newobj && object.Equals(x.operand, ctor));
+                if (index < 0) throw new InvalidOperationException("Missing listener constructor");
+                code[index].opcode = OpCodes.Ldarg_0;
+                code[index].operand = null;
+                code.Insert(index + 1, new CodeInstruction(OpCodes.Call, typeof(ForeignListenerPool).GetMethod(
+                    "Rent", BindingFlags.Static | BindingFlags.NonPublic)));
+                return code;
+            }
+
+            private static IEnumerable<CodeInstruction> UnrecognizedLayout(IEnumerable<CodeInstruction> instructions) {
+                var code = new List<CodeInstruction>(instructions);
+                var ctor = typeof(List<AbstractModel>).GetConstructor(new[] { typeof(int) });
+                int index = code.FindIndex(x => x.opcode == OpCodes.Newobj && object.Equals(x.operand, ctor));
+                code.Insert(index, new CodeInstruction(OpCodes.Nop));
+                return code;
+            }
+
+            internal static void Check(MethodInfo moveNext, CombatState solo, CombatState multi,
+                List<AbstractModel> expectedSolo, List<AbstractModel> expectedMulti) {
+                var pool = new Harmony(Owner);
+                const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+                var dispose = moveNext.DeclaringType.GetInterfaceMap(typeof(IDisposable)).TargetMethods[0];
+                _rented = _returned = 0;
+                try {
+                    var unknown = new HarmonyMethod(typeof(ForeignListenerPool).GetMethod("UnrecognizedLayout", flags));
+                    unknown.priority = Priority.First;
+                    pool.Patch(moveNext, null, null, unknown, null);
+                    Assert(!CombatStateHookCapacityAdapter.GetStatsSnapshot().Installed && !ListenerSnapshotPool.Enabled,
+                        "Unrecognized replacement keeps the game implementation");
+                    AssertSequenceReferenceEqual(expectedSolo, CollectListeners(solo), "Unrecognized layout parity");
+                    pool.UnpatchAll(Owner);
+                    var restored = CombatStateHookCapacityAdapter.GetStatsSnapshot();
+                    Assert(restored.Installed && restored.FailureReason == null, "Removal restores capacity status");
+
+                    var factory = new HarmonyMethod(typeof(ForeignListenerPool).GetMethod("ReplaceConstructor", flags));
+                    factory.priority = Priority.First;
+                    pool.Patch(dispose, null, new HarmonyMethod(typeof(ForeignListenerPool).GetMethod("Release", flags)), null, null);
+                    pool.Patch(moveNext, null, null, factory, null);
+                    var active = CombatStateHookCapacityAdapter.GetStatsSnapshot();
+                    Assert(active.Installed && active.TranspilerApplyCount > restored.TranspilerApplyCount &&
+                        !ListenerSnapshotPool.Enabled, "Capacity stays active without taking ownership of foreign lists");
+                    var actual = new List<AbstractModel>();
+                    using (var outer = solo.IterateHookListeners().GetEnumerator()) {
+                        Assert(outer.MoveNext() && Loans.Count == 1, "Outer list checked out");
+                        actual.Add(outer.Current);
+                        using (var inner = multi.IterateHookListeners().GetEnumerator()) {
+                            Assert(inner.MoveNext() && Loans.Count == 2, "Nested listener loans are independent");
+                        }
+                        Assert(Loans.Count == 1 && _returned == 1, "Early disposal returns only the inner list");
+                        AssertSequenceReferenceEqual(expectedMulti, CollectListeners(multi), "External pool nested parity");
+                        while (outer.MoveNext()) actual.Add(outer.Current);
+                    }
+                    AssertSequenceReferenceEqual(expectedSolo, actual, "External pool resumed parity");
+                    Assert(Loans.Count == 0 && _rented == 3 && _returned == 3, "Foreign owner reclaimed each list once");
+                } finally {
+                    pool.UnpatchAll(Owner);
+                    Loans.Clear();
+                }
+            }
+        }
+
+        private static List<AbstractModel> CapacityFactory(int n, object iterator) { return new List<AbstractModel>(n); }
+        private static object WrongCapacityFactory(int n, object iterator) { return null; }
+        private static List<AbstractModel> SimpleCapacityFactory(int n) { return new List<AbstractModel>(n); }
+        private static List<AbstractModel> WrongCapacityType(long n, object iterator) { return null; }
+        private static List<AbstractModel> WrongOwnerType(int n, string iterator) { return null; }
+        private static List<AbstractModel> GenericCapacityFactory<T>(int n, object iterator) { return null; }
+
         private static void TestG3CombatHookCapacity() {
             // 1. Dynamic state-machine resolution (no hardcoded d__74)
             MethodInfo moveNext;
@@ -5905,6 +6211,30 @@ namespace Sts2PerfCompatFix.Tests {
                 realIns, csPlayersGetter, icsPlayersGetter, listCtor, countHelper, out rewritten, out failReason),
                 "Real MoveNext IL rewrites cleanly: " + failReason);
             Assert(rewritten.Count == realIns.Count - 1, "Single Players.Count pair replaced by CountPlayersZeroAlloc");
+
+            // List capacity consumers are independent of the allocation strategy.
+            foreach (string name in new string[] { "CapacityFactory", "SimpleCapacityFactory", "WrongCapacityFactory",
+                "WrongCapacityType", "WrongOwnerType", "GenericCapacityFactory", "Branched", "BranchToOwner", "Truncated" }) {
+                var instructions = new List<CodeInstruction>(realIns);
+                int index = instructions.FindIndex(c => c.opcode == OpCodes.Newobj && object.Equals(c.operand, listCtor));
+                Assert(index >= 0, "Find verified list constructor");
+                instructions.RemoveAt(index);
+                if (name != "SimpleCapacityFactory") instructions.Insert(index++, new CodeInstruction(OpCodes.Ldarg_0));
+                string key = name == "Branched" || name == "BranchToOwner" || name == "Truncated" ? "CapacityFactory" : name;
+                MethodInfo factory = MethodBase.GetCurrentMethod().DeclaringType.GetMethod(key, BindingFlags.Static | BindingFlags.NonPublic);
+                var call = new CodeInstruction(OpCodes.Call, factory);
+                if (name == "Branched") call.labels.Add(new Label());
+                if (name == "BranchToOwner") instructions[index - 1].labels.Add(new Label());
+                if (name != "Truncated") instructions.Insert(index, call);
+                else instructions.RemoveRange(index, instructions.Count - index);
+                bool ok = CombatStateHookCapacityAdapter.TryRewriteCapacityExpression(
+                    instructions, csPlayersGetter, icsPlayersGetter, listCtor, countHelper, out rewritten, out failReason);
+                bool expected = name == "SimpleCapacityFactory" || name == "CapacityFactory";
+                Assert(ok == expected, "Unexpected capacity match for " + name);
+                if (ok) Assert(rewritten.Count == instructions.Count - 1 && rewritten[index - 1].Calls(factory) &&
+                    (name == "SimpleCapacityFactory" || rewritten[index - 2].opcode == OpCodes.Ldarg_0),
+                    "Preserve external owner and list factory");
+            }
 
             // Missing pattern fails closed
             List<CodeInstruction> noMatch = new List<CodeInstruction>();
@@ -6173,6 +6503,7 @@ namespace Sts2PerfCompatFix.Tests {
                 Assert(afterCountSum == beforeCountSum, "Exact yielded count matches across 200 iterations");
                 Assert(afterAllocBytes < beforeAllocBytes,
                     "G3 reduces per-call managed allocations (before=" + beforeAllocBytes + "B, after=" + afterAllocBytes + "B)");
+                ForeignListenerPool.Check(moveNext, soloState, multiState, baseSolo, baseMulti);
             } finally {
                 _g3PostfixAppended = null;
                 extHarmony.UnpatchAll("Sts2PerfCompatFix.VerifyLogic.G3.ExtPostfix");

@@ -8,14 +8,37 @@ namespace Sts2PerfCompatFix {
     // whatever happens after drawing. Count only complete, ordered pairs.
     internal enum LightBand { Unknown, Before, Render, After, Mixed }
 
+    internal struct DrawInterval {
+        internal long Before, Draw, After;
+        internal bool Complete;
+
+        internal void AppendTo(StringBuilder line, double msPerTick) {
+            if (!Complete) return;
+            // Between two tree process signals. Draw includes driver waits.
+            // It is not GPU execution time.
+            line.AppendFormat(CultureInfo.InvariantCulture,
+                " | DrawSplit(before={0:F2}ms,draw={1:F2}ms,after={2:F2}ms)",
+                Before * msPerTick, Draw * msPerTick, After * msPerTick);
+        }
+    }
+
     internal struct DrawClock {
         private long _pre, _post;
         internal void Pre(long stamp) { _pre = _pre == 0 && _post == 0 ? stamp : -1; }
         internal void Post(long stamp) { _post = _pre > 0 && _post == 0 ? stamp : -1; }
         internal LightBand Read(long start, long end) {
+            DrawInterval unused;
+            return Read(start, end, out unused);
+        }
+        internal LightBand Read(long start, long end, out DrawInterval sample) {
+            sample = default(DrawInterval);
             long pre = _pre, post = _post;
             _pre = _post = 0;
             if (pre <= 0 || start > pre || pre > post || post > end || end <= start) return LightBand.Unknown;
+            sample.Before = pre - start;
+            sample.Draw = post - pre;
+            sample.After = end - post;
+            sample.Complete = true;
             long half = (end - start) / 2;
             if (pre - start > half) return LightBand.Before;
             if (post - pre > half) return LightBand.Render;

@@ -175,10 +175,10 @@ namespace Sts2PerfCompatFix {
                 _writer = new BoundedAsyncLogWriter(fullPath, 1024, header, OnWriterWarning);
                 GD.Print("[Sts2PerfCompatFix] Diagnostics log: " + fullPath);
                 GD.Print("[Sts2PerfCompatFix] Effective config: " + effective);
+                // Detailed hitch reports also cover loading and post-combat saves.
+                _watchDraw = CompatConfig.EnableDetailedHitchTrace ||
+                    (CompatConfig.EnableCombatPerfTelemetry && System.Environment.GetEnvironmentVariable("STS2_COMBAT_SLICES") == "1");
                 if (CompatConfig.EnableCombatPerfTelemetry) {
-                    // Always keep the peak and tail counts. Detailed drawing
-                    // timestamps require two more engine callbacks per frame.
-                    _watchDraw = System.Environment.GetEnvironmentVariable("STS2_COMBAT_SLICES") == "1";
                     _combatPacing = new CombatPacing(EnqueueNote, true);
                     string combatFramePath = System.Environment.GetEnvironmentVariable("STS2_COMBAT_FRAME_LOG");
                     if (!string.IsNullOrWhiteSpace(combatFramePath)) {
@@ -219,7 +219,7 @@ namespace Sts2PerfCompatFix {
             if (Thread.CurrentThread.ManagedThreadId == MainThreadId) _clock.Post(Stopwatch.GetTimestamp());
         }
 
-        // Subscribe only while fighting. A missing/repeated pair is unknown,
+        // Detailed logging uses two signals. A missing/repeated pair is unknown,
         // including the first interval at the transition into combat.
         private static void TrackDraw(bool active) {
             if (_drawAttached == active || !_watchDraw) return;
@@ -325,6 +325,8 @@ namespace Sts2PerfCompatFix {
         public static void Shutdown(string reason) {
             if (_shutDown) return;
             _shutDown = true;
+            CombatCodeWarmup.Shutdown();
+            AdaptiveCapture.Stop();
             if (Thread.CurrentThread.ManagedThreadId == MainThreadId) {
                 TrackDraw(false);
                 SpineMeshGroups.Shutdown();
@@ -391,6 +393,7 @@ namespace Sts2PerfCompatFix {
             }
             double sinceInitMs = (callbackStart - InitTicks) * TicksToMs;
             CombatCodeWarmup.Pump(sinceInitMs);
+            AdaptiveCapture.Pump(sinceInitMs);
 
             if (!CompatConfig.EnableBasicDiagnostics) {
                 if (onEachFrameDrain != null) {
@@ -402,7 +405,8 @@ namespace Sts2PerfCompatFix {
             }
 
             long frameTicks = callbackStart - _lastFrameTicks;
-            LightBand band = _drawAttached ? _clock.Read(_lastFrameTicks, callbackStart) : LightBand.Unknown;
+            DrawInterval draw = default(DrawInterval);
+            LightBand band = _drawAttached ? _clock.Read(_lastFrameTicks, callbackStart, out draw) : LightBand.Unknown;
             // The event listener reports GC reasons asynchronously. Sample the
             // cumulative clock at the frame boundary for the light-frame marker.
             long framePaused = -1;
@@ -499,7 +503,8 @@ namespace Sts2PerfCompatFix {
 
             CombatPerfFrameSample combatSample;
             bool hasCombatSample = CombatPerfTelemetry.CaptureFrameSampleIfEnabled(out combatSample);
-            if (_watchDraw) TrackDraw(hasCombatSample && sample.PastBoot && combatSample.Phase == CombatWindowPhase.CombatPlay);
+            if (_watchDraw) TrackDraw(sample.PastBoot && (CompatConfig.EnableDetailedHitchTrace ||
+                (hasCombatSample && combatSample.Phase == CombatWindowPhase.CombatPlay)));
             if (hasCombatSample && sample.PastBoot && _combatPacing != null) {
                 string complete = _combatPacing.Observe(combatSample.Phase, combatSample.ActiveCombatToken,
                     combatSample.CardPlayCount, frameMs, combatSample.PipeDelta.Canvas, combatSample.CardDrawCount,
@@ -556,6 +561,7 @@ namespace Sts2PerfCompatFix {
                     tFind * TicksToMs,
                     cFind
                 );
+                draw.AppendTo(sb, TicksToMs);
                 if (tReplay > 0L) sb.AppendFormat(" Replay={0:F1}ms", tReplay * TicksToMs);
                 if (tCombat > 0L) sb.AppendFormat(" CombatSetup[incl]={0:F1}ms", tCombat * TicksToMs);
                 if (cFin > 0 || tFin > 0L) sb.AppendFormat(" Fin={0:F1}ms(x{1})", tFin * TicksToMs, cFin);

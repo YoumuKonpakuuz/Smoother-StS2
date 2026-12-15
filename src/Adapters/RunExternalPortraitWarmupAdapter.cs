@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
@@ -359,8 +360,9 @@ namespace Sts2PerfCompatFix {
                 return false;
             }
 
-            List<PortraitPatchDescriptor> pathPatches = CollectDescriptors(mPath);
-            List<PortraitPatchDescriptor> portPatches = CollectDescriptors(mPort);
+            var scopes = new List<Type>();
+            List<PortraitPatchDescriptor> pathPatches = CollectDescriptors(mPath, scopes);
+            List<PortraitPatchDescriptor> portPatches = CollectDescriptors(mPort, scopes);
 
             bool hasCznCore;
             bool hasClaudeFool;
@@ -386,12 +388,12 @@ namespace Sts2PerfCompatFix {
                 }
             }
 
-            if (cznChecker != null && claudeFoolChecker != null) {
+            if (scopes.Count != 0 || cznChecker != null || claudeFoolChecker != null) {
                 isClaimedByOther = delegate(CardModel card) {
-                    return cznChecker(card) || claudeFoolChecker(card);
+                    foreach (Type scope in scopes) if (scope.IsInstanceOfType(card)) return true;
+                    return (cznChecker != null && cznChecker(card)) ||
+                           (claudeFoolChecker != null && claudeFoolChecker(card));
                 };
-            } else {
-                isClaimedByOther = cznChecker ?? claudeFoolChecker;
             }
             return true;
         }
@@ -409,22 +411,124 @@ namespace Sts2PerfCompatFix {
             return owner;
         }
 
-        private static List<PortraitPatchDescriptor> CollectDescriptors(MethodInfo method) {
+        // Prove only the path taken by a card outside a prefix's target type.
+        // Never execute third-party code or assume that the matching path is pure.
+        internal static Type ScopedPortraitPrefix(MethodInfo method) {
+            try {
+                if (method == null || !method.IsStatic || method.IsGenericMethod || method.ContainsGenericParameters ||
+                    method.ReturnType != typeof(bool) || (method.CallingConvention & CallingConventions.VarArgs) != 0 ||
+                    Harmony.GetPatchInfo(method) != null) return null;
+                ParameterInfo[] args = method.GetParameters();
+                if (args.Length < 1 || args.Length > 2 || args[0].Name != "__instance" ||
+                    args[0].ParameterType != typeof(CardModel)) return null;
+                if (args.Length == 2 && (args[1].Name != "__result" ||
+                    (args[1].ParameterType != typeof(Texture2D).MakeByRefType() &&
+                     args[1].ParameterType != typeof(string).MakeByRefType()))) return null;
+                MethodBody body = method.GetMethodBody();
+                if (body == null || body.ExceptionHandlingClauses.Count != 0 || body.LocalVariables.Count > 32 ||
+                    body.GetILAsByteArray().Length > 4096) return null;
+                List<CodeInstruction> il = PatchProcessor.GetOriginalInstructions(method);
+                // One symbolic stack slot. The only allowed input is __instance.
+                // Unknown control flow, fields, calls and writes all fail closed.
+                const int empty = 0, card = 1, nil = 2, yes = 3, no = 4;
+                int value = empty;
+                int[] locals = new int[body.LocalVariables.Count];
+                Type scope = null;
+                bool branched = false;
+                for (int pc = 0, steps = 0; pc < il.Count && steps < 48; pc++, steps++) {
+                    CodeInstruction ins = il[pc];
+                    var op = ins.opcode;
+                    if (op == OpCodes.Nop) continue;
+                    if (op == OpCodes.Ldarg_0 && value == empty && scope == null) { value = card; continue; }
+                    if (op == OpCodes.Isinst && value == card && scope == null) {
+                        scope = ins.operand as Type;
+                        if (scope == null || scope == typeof(CardModel) || !typeof(CardModel).IsAssignableFrom(scope) ||
+                            scope.ContainsGenericParameters) return null;
+                        value = nil;
+                        continue;
+                    }
+                    if (scope == null) return null;
+                    if (ins.IsStloc() && value != empty) {
+                        locals[ins.LocalIndex()] = value;
+                        value = empty;
+                        continue;
+                    }
+                    if (op == OpCodes.Ldloca || op == OpCodes.Ldloca_S) return null;
+                    if (ins.IsLdloc() && value == empty) {
+                        value = locals[ins.LocalIndex()];
+                        if (value == empty) return null;
+                        continue;
+                    }
+                    if (op == OpCodes.Ldnull && value == nil && pc + 1 < il.Count) {
+                        var test = il[++pc].opcode;
+                        if (test != OpCodes.Cgt_Un && test != OpCodes.Ceq) return null;
+                        value = test == OpCodes.Ceq ? yes : no;
+                        continue;
+                    }
+                    if (op == OpCodes.Ldc_I4_1 && value == empty) { value = yes; continue; }
+                    if (op == OpCodes.Ret) return branched && value == yes ? scope : null;
+                    bool whenFalse = op == OpCodes.Brfalse || op == OpCodes.Brfalse_S;
+                    bool whenTrue = op == OpCodes.Brtrue || op == OpCodes.Brtrue_S;
+                    if (whenTrue || whenFalse) {
+                        if (branched || value == empty || value == card) return null;
+                        branched = true;
+                        bool taken = whenTrue == (value == yes);
+                        value = empty;
+                        if (!taken) continue;
+                    } else if (op != OpCodes.Br && op != OpCodes.Br_S) return null;
+                    var target = (System.Reflection.Emit.Label)ins.operand;
+                    int next = il.FindIndex(pc + 1, delegate(CodeInstruction x) { return x.labels.Contains(target); });
+                    if (next < 0) return null;
+                    pc = next - 1;
+                }
+            } catch (Exception) { }
+            return null;
+        }
+
+        private static List<PortraitPatchDescriptor> CollectDescriptors(MethodInfo method, List<Type> scopes) {
             List<PortraitPatchDescriptor> list = new List<PortraitPatchDescriptor>(4);
             Patches info = Harmony.GetPatchInfo(method);
             if (info == null) return list;
-            AppendPatchList(info.Prefixes, PortraitPatchKind.Prefix, list);
+            AppendPatchList(info.Prefixes, PortraitPatchKind.Prefix, list, scopes);
             AppendPatchList(info.Postfixes, PortraitPatchKind.Postfix, list);
             AppendPatchList(info.Transpilers, PortraitPatchKind.Transpiler, list);
             AppendPatchList(info.Finalizers, PortraitPatchKind.Finalizer, list);
             return list;
         }
 
-        private static void AppendPatchList(IList<Patch> patches, PortraitPatchKind kind, List<PortraitPatchDescriptor> dest) {
+        // Some mods ask Harmony to rebuild callers after protecting an accessor
+        // from inlining. Only the literal IL identity function is transparent.
+        // Inspect metadata only. Never invoke a transpiler to decide whether to trust it.
+        internal static bool IsIdentityTranspiler(MethodInfo method) {
+            try {
+                if (method == null || !method.IsStatic || method.IsGenericMethod || method.ContainsGenericParameters ||
+                    (method.CallingConvention & CallingConventions.VarArgs) != 0 ||
+                    method.ReturnType != typeof(IEnumerable<CodeInstruction>)) return false;
+                ParameterInfo[] args = method.GetParameters();
+                if (args.Length != 1 || args[0].ParameterType != method.ReturnType ||
+                    Harmony.GetPatchInfo(method) != null) return false;
+                MethodBody body = method.GetMethodBody();
+                if (body == null || body.ExceptionHandlingClauses.Count != 0) return false;
+                byte[] il = body.GetILAsByteArray();
+                return il != null && il.Length == 2 && il[0] == 0x02 && il[1] == 0x2A; // ldarg.0, ret
+            } catch (Exception) {
+                return false;
+            }
+        }
+
+        private static void AppendPatchList(IList<Patch> patches, PortraitPatchKind kind, List<PortraitPatchDescriptor> dest, List<Type> scopes = null) {
             if (patches == null) return;
             for (int i = 0; i < patches.Count; i++) {
                 Patch p = patches[i];
                 if (p == null || p.PatchMethod == null || p.PatchMethod.DeclaringType == null) continue;
+                if (kind == PortraitPatchKind.Transpiler && IsIdentityTranspiler(p.PatchMethod)) continue;
+                if (scopes != null && kind == PortraitPatchKind.Prefix) {
+                    Type type = ScopedPortraitPrefix(p.PatchMethod);
+                    if (type != null) {
+                        if (!scopes.Contains(type)) scopes.Add(type);
+                        continue;
+                    }
+                }
                 Assembly ownerAsm = p.PatchMethod.DeclaringType.Assembly;
                 string asmName = null;
                 Guid mvid = Guid.Empty;

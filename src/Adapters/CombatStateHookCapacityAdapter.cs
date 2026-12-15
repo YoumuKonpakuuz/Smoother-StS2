@@ -353,6 +353,11 @@ namespace Sts2PerfCompatFix {
             ListenerSnapshotPool.Enabled = ListenerSnapshotPool.TryApply(original, __originalMethod, rewritten);
             if (_inInitialInstall) {
                 _initialApplyCount++;
+            } else if (_installAttempted && !_installed) {
+                // Another mod can remove an incompatible patch later in the same session.
+                _installed = true;
+                _failureReason = null;
+                _statusTag = "Active(Patched)";
             }
             Interlocked.Increment(ref _transpilerApplyCount);
             return rewritten;
@@ -405,9 +410,8 @@ namespace Sts2PerfCompatFix {
                 int factor;
                 if (!TryGetLdcI4Value(original[i + 2], out factor) || factor <= 0) continue;
                 if (original[i + 3].opcode != OpCodes.Mul) continue;
-                if (original[i + 4].opcode != OpCodes.Newobj) continue;
-                ConstructorInfo ctor = original[i + 4].operand as ConstructorInfo;
-                if (!object.Equals(ctor, listCapacityCtor)) continue;
+                if (HasControlFlowAnnotations(original[i + 2]) || HasControlFlowAnnotations(original[i + 3])) continue;
+                if (!ConsumesCapacity(original, i + 4, listCapacityCtor)) continue;
 
                 matchIdx = i;
                 matchCount++;
@@ -445,6 +449,27 @@ namespace Sts2PerfCompatFix {
             if (ci.labels != null && ci.labels.Count > 0) return true;
             if (ci.blocks != null && ci.blocks.Count > 0) return true;
             return false;
+        }
+
+        // Some frameworks replace the constructor with a pool rent. Optimize only
+        // the count that feeds it, leaving its call, iterator and lifetime untouched.
+        private static bool ConsumesCapacity(IList<CodeInstruction> il, int at, ConstructorInfo ctor) {
+            CodeInstruction next = il[at];
+            if (next == null || HasControlFlowAnnotations(next)) return false;
+            if (next.opcode == OpCodes.Newobj) return object.Equals(next.operand, ctor);
+            bool iterator = next.opcode == OpCodes.Ldarg_0;
+            if (iterator) {
+                if (++at >= il.Count) return false;
+                next = il[at];
+            }
+            if (next == null || next.opcode != OpCodes.Call || HasControlFlowAnnotations(next)) return false;
+            MethodInfo factory = next.operand as MethodInfo;
+            if (factory == null || !factory.IsStatic || factory.ContainsGenericParameters ||
+                factory.ReturnType != typeof(List<AbstractModel>) ||
+                (factory.CallingConvention & CallingConventions.VarArgs) != 0) return false;
+            ParameterInfo[] args = factory.GetParameters();
+            return args.Length == (iterator ? 2 : 1) && args[0].ParameterType == typeof(int) &&
+                (!iterator || args[1].ParameterType == typeof(object));
         }
 
         private static bool IsCallOpcode(OpCode op) {

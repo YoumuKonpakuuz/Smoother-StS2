@@ -1,31 +1,25 @@
-# Smoother StS2 · 1.0.0-beta.8
+# Smoother StS2 1.0.0
 
-## 中文更新说明
+## 中文
 
-**安装与升级**
+从公开版 beta.8 升级时保留已有设置。请使用 Windows x64 和 BaseLib 3.4.8 或更新版本。本次实测环境为 Steam 测试分支 `public-beta` v0.115.0、BaseLib 3.4.10。1.0.0 是本模组的正式版号，游戏正式分支和联机表现未在本轮验证。
 
-适用于 Windows x64，需要 BaseLib 3.4.8 或更新版本。使用工坊时请在模组管理器中启用本模组和 BaseLib，避免同时启用本地与工坊两个副本。更新后重启游戏。
+- **自适应多核预热**结合常用代码与近期战斗用过的方法。游戏启动完成后自动开始，加载繁忙时限制并发，进战暂停分配新任务，战斗外可继续。无需在菜单等待。首次游玩仍可能遇到编译和资源加载卡顿。
+- **战斗资源复用**在单人战斗中有限复用纹理，减少重复加载。战斗事件监听器收集也减少了临时分配。
+- **模组兼容**改进了外部卡图预热与 RitsuLib 共存时的判定，调整了 SpirePoker 的卡图与特效预热队列，并补充了 GensokyoSpire 融合牌支持。
+- **设置**将「一键推荐」放到 BaseLib 设置页顶部，开启全部常规优化，保留两项可选功能和诊断设置。修改后请重启。独占全屏默认关闭，切换窗口或录屏异常时请保持关闭。
+- **排查**可在 `godot.log` 中搜索 `CodeWarmup` 查看编译摘要。学习记录只保存在本机，更新后不匹配的方法会被跳过。
 
-- **多核预热自动运行。** 回到主菜单并空闲时，模组会提前准备部分战斗和动画代码，减少首次出牌或首次出现特效时的即时编译。每次启动至多执行一轮，根据可用逻辑处理器自动使用 1 至 3 条低优先级后台线程。无需另外开启选项或诊断日志。战斗结算、随机数和存档逻辑仍按原顺序执行。
-- **设置更简单。** 新装默认启用减少动画网格回读、提前加载战斗资源和合并重复的内存回收。首页只展开「日常推荐」。升级保留之前的选择。想启用上述三项时可点「一键启用」并重启，它不会重置其他偏好。多核预热独立于这个按钮。
-- **战斗和模组兼容。** 减少同一帧的重复文字测量，改进动画网格处理，复用部分战斗监听器和卡牌界面工作。单人开局可识别更多扩展角色注册的资源。修复部分猎手皮肤使用旧动画接口时的选角输入报错，调整愚者及星之符文相关的特效处理。
-- **配置迁移。** 清理已退役的立绘选项时单独保留 `.pre-beta7.bak`，原有 `.pre-beta5.bak` 会保留。重试时复用相同备份，有变化则另存编号备份。主配置替换失败时尝试恢复原先的偏好文件。
+手动安装请下载 `Smoother-StS2_v1.0.0_Release.zip`，将 `Sts2PerfCompatFix` 整个目录放入游戏 `mods`。避免与工坊副本同时启用。
 
-**兼容范围**
+## English
 
-本次实测使用 Steam 测试分支 v0.115.0。清单最低游戏版本为 0.113.1。多核预热表只适用于匹配的游戏构建。游戏本体更新后可能自动跳过该项，其他功能仍按各自条件判断。部分模组缺失或更新时，会跳过对应方法和依赖。具体改善取决于处理器、游戏构建、启用的模组及场景。本轮未实测正式分支或联机。
+Upgrades from beta.8 keep existing settings. Requires Windows x64 and BaseLib 3.4.8 or newer. Tested with BaseLib 3.4.10 on Steam `public-beta` v0.115.0. Version 1.0.0 refers to the mod. The game's stable branch and multiplayer were outside this test pass.
 
-## English release notes
+- **Adaptive multicore warmup** combines common methods with methods used in recent battles. It starts automatically after game startup, limits concurrency during loading and pauses new work in combat. It can resume between fights. No menu wait is required. First encounters may still incur compilation or loading costs.
+- **Combat resources** use a bounded texture cache in single-player battles. Gathering combat event listeners also requires fewer temporary allocations.
+- **Compatibility** improves external portrait warmup alongside RitsuLib, separates SpirePoker portrait and effect scheduling, and adds support for GensokyoSpire fused cards.
+- **Settings** put the recommended preset at the top of the BaseLib page. It enables regular optimizations and preserves both optional features and diagnostics. Restart after applying it. Exclusive fullscreen defaults to off. Keep it off if it interferes with app switching or recording.
+- **Troubleshooting** now includes a `CodeWarmup` summary in `godot.log`. Method history stays local. Entries that no longer match after updates are skipped.
 
-**Installation and upgrades**
-
-For Windows x64. Requires BaseLib 3.4.8 or later. Enable BaseLib and Smoother StS2 in your mod manager. Keep only one copy of Smoother enabled. Restart the game after updating.
-
-- **Automatic code warmup.** While the main menu is idle, Smoother prepares selected combat and animation methods to reduce compilation stalls on first use. It runs at most once per launch, using one to three low-priority background threads based on the available logical processors. No toggle or diagnostic logging is needed. Combat resolution, random number generation and saves keep their original order.
-- **Simpler settings.** Fresh installs enable Spine mesh readback reduction, shared visual preloading and fewer redundant garbage collections by default. Only the recommended section opens initially. Upgrades keep saved choices. The quick action enables those three options without resetting other preferences. Restart after applying it. Automatic code warmup works independently.
-- **Combat and mod compatibility.** Reuses same-frame text measurements and reduces repeated work in animation, combat listeners and the card UI. Single-player preloading can recognize more assets registered by custom characters. Fixes a character-select input error in some Silent skins using an older animation API and adjusts effects handling for ClaudeFool and SpirePoker.
-- **Configuration migration.** When removing retired portrait settings, the migration keeps a separate `.pre-beta7.bak` and preserves `.pre-beta5.bak`. An identical backup is reused. Different contents get a numbered copy. If replacing the main file fails, the migration attempts to restore the previous preference file.
-
-**Compatibility**
-
-Tested on Steam public-beta v0.115.0. The manifest minimum is 0.113.1. Code warmup requires a matching game build. A game update can disable this optimization until the profile is refreshed. Other features check their own compatibility. Changed or missing mods cause dependent preparation work to be skipped. Results vary with hardware, build, enabled mods and scene. The stable branch and multiplayer were outside this test pass.
+For manual installation, download `Smoother-StS2_v1.0.0_Release.zip` and copy the entire `Sts2PerfCompatFix` directory into `mods`. Enable only one copy at a time.

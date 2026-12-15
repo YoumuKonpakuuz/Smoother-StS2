@@ -53,6 +53,7 @@ namespace Sts2PerfCompatFix {
                 Diagnostics.EnqueueNote("[SERVER_GC_WARNING] " + serverGcWarn);
             }
             Diagnostics.InitClrGcMonitor();
+            ExclusiveFullscreenAdapter.TryInstall(_registry);
             SpineAutoPlayerAdapter.TryInstall(_registry);
             BackupTextAdapter.TryInstall(_registry);
             CardColorAdapter.TryInstall(_registry);
@@ -65,6 +66,7 @@ namespace Sts2PerfCompatFix {
             CombatModSubscribersAdapter.TryInstallBaseLib(_registry);
             RunExternalPortraitWarmupAdapter.TryInstall(_registry);
             RunAssets.Install(_registry);
+            CombatTextureReuse.Install(_registry);
             LabelMetrics.Install(_registry);
             PreloadGcThrottleAdapter.TryInstall(_registry);
             GodotStringNameAsciiAdapter.TryInstall(_registry);

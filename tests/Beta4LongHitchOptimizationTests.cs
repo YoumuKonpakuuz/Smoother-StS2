@@ -170,6 +170,70 @@ namespace Sts2PerfCompatFix.Tests {
             CompatConfig.ResetDefaults();
         }
 
+        private static IEnumerable<CodeInstruction> Identity(IEnumerable<CodeInstruction> input) {
+            return input;
+        }
+
+        private static IEnumerable<CodeInstruction> WithSideEffect(IEnumerable<CodeInstruction> input) {
+            throw new InvalidOperationException("A compatibility check must never execute a patch");
+        }
+
+        private static IEnumerable<CodeInstruction> DifferentResult(IEnumerable<CodeInstruction> input) {
+            return null;
+        }
+
+        private static IEnumerable<CodeInstruction> ExtraContext(IEnumerable<CodeInstruction> input, MethodBase context) {
+            return input;
+        }
+
+        private static IEnumerable<CodeInstruction> GenericIdentity<T>(IEnumerable<CodeInstruction> input) {
+            return input;
+        }
+
+        private static IEnumerable<CodeInstruction> VarArgIdentity(IEnumerable<CodeInstruction> input, __arglist) {
+            return input;
+        }
+
+        private static int _scopeCalls;
+        private static bool OnlyOneCard(CardModel __instance, ref Godot.Texture2D __result) {
+            if (__instance is MegaCrit.Sts2.Core.Models.Cards.StrikeRegent) { _scopeCalls++; return false; }
+            return true;
+        }
+        private static bool TouchOtherCards(CardModel __instance) {
+            if (__instance is MegaCrit.Sts2.Core.Models.Cards.StrikeRegent) return false;
+            _scopeCalls++;
+            return true;
+        }
+        private static bool TouchAllCards(CardModel __instance) {
+            _scopeCalls++;
+            return !(__instance is MegaCrit.Sts2.Core.Models.Cards.StrikeRegent);
+        }
+        private static bool InvertedScope(CardModel __instance) {
+            return __instance is MegaCrit.Sts2.Core.Models.Cards.StrikeRegent;
+        }
+        private static bool ChangeResult(CardModel __instance, ref string __result) {
+            if (__instance is MegaCrit.Sts2.Core.Models.Cards.StrikeRegent) return false;
+            __result = "changed"; return true;
+        }
+        public static void TestPortraitTypeScope() {
+            var here = typeof(Beta4LongHitchOptimizationTests);
+            var flags = BindingFlags.Static | BindingFlags.NonPublic;
+            Type scope = RunExternalPortraitGuard.ScopedPortraitPrefix(here.GetMethod("OnlyOneCard", flags));
+            Assert(scope == typeof(MegaCrit.Sts2.Core.Models.Cards.StrikeRegent), "Identify only the affected card type");
+            foreach (var name in new[] { "TouchOtherCards", "TouchAllCards", "InvertedScope", "ChangeResult" })
+                Assert(RunExternalPortraitGuard.ScopedPortraitPrefix(here.GetMethod(name, flags)) == null, "Unsafe pass-through " + name);
+            Assert(_scopeCalls == 0, "Scope verification must not execute any prefix");
+        }
+
+        public static void TestPassThroughGuard() {
+            Type here = typeof(Beta4LongHitchOptimizationTests);
+            BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            Assert(RunExternalPortraitGuard.IsIdentityTranspiler(here.GetMethod("Identity", flags)), "Unchanged instruction stream");
+            foreach (string name in new string[] { "WithSideEffect", "DifferentResult", "ExtraContext", "GenericIdentity", "VarArgIdentity", "NotPresent" }) {
+                Assert(!RunExternalPortraitGuard.IsIdentityTranspiler(here.GetMethod(name, flags)), "Do not relax guard: " + name);
+            }
+        }
+
         public static void TestB1RunExternalPortraitWarmup() {
             // 1. Verified pack prefix allowlist (rejects vanilla atlases and unverified external prefixes)
             List<string> allowed = new List<string>(new string[] {

@@ -179,6 +179,7 @@ namespace Sts2PerfCompatFix {
         }
 
         private static void BeforeTrackCombatSetup(out WarmGateScope __state) {
+            CombatCodeWarmup.PauseForCombat();
             bool active = IsAnyTrackingActive;
             __state = new WarmGateScope { Active = active };
             if (active) Interlocked.Increment(ref _combatSetupDepth);

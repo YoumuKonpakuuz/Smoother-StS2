@@ -33,34 +33,43 @@ namespace Sts2PerfCompatFix {
         }
 
         [ConfigSection("Recommended")]
+        [ConfigButton("EnableRecommendedAction", Color = "#287A68")]
+        [ConfigHoverTip(true)]
+        private void EnableRecommended() {
+            if (!NeedsRecommended()) return;
+            ApplyDailyOptimizations();
+            Save();
+        }
+
+        private static bool NeedsRecommended() {
+            return !EnableSpineReadbackBypass || !EnableSharedVisualPreload || !EnablePreloadGcThrottle ||
+                !EnableHarmonyModuleCache || !EnableGodotStringNameAsciiFastPath || !EnableSpineAutoPlayerAdapter ||
+                !EnableCombatHookCapacity || !EnableRichTextSineFastPath || !EnableProgressBackupText ||
+                !EnableCardLabelColors || !EnableSpirePokerOptimization || !EnableQuickRestartAdapter ||
+                !EnableRegentFontLookup || !EnableRegentFxDemandGate || !EnableClaudeFoolOptimization;
+        }
+
+        // Recovery only changes the three original opt-ins, never the whole preset.
+        private static void SetCoreDefaults(bool enabled) {
+            EnableSpineReadbackBypass = enabled;
+            EnableSharedVisualPreload = enabled;
+            EnablePreloadGcThrottle = enabled;
+        }
+
+        [ConfigSection("Optional", CollapsedByDefault = true)]
+        [ConfigHoverTip(true)]
+        public static bool EnableExclusiveFullscreen { get; set; }
+
+        [ConfigHoverTip(true)]
+        public static bool EnableRunExternalPortraitWarmup { get; set; }
+
+        [ConfigSection("General", CollapsedByDefault = true)]
         [ConfigHoverTip(true)]
         public static bool EnableSpineReadbackBypass { get; set; }
 
         [ConfigHoverTip(true)]
         public static bool EnableSharedVisualPreload { get; set; }
 
-        [ConfigButton("EnableRecommendedAction", Color = "#287A68")]
-        [ConfigVisibleIf("NeedsRecommended")]
-        [ConfigHoverTip(true)]
-        private void EnableRecommended() {
-            if (NeedsRecommended()) {
-                SetRecommended(true);
-                Save();
-            }
-        }
-
-        private static bool NeedsRecommended() {
-            return !EnableSpineReadbackBypass || !EnableSharedVisualPreload || !EnablePreloadGcThrottle;
-        }
-
-        // Shared by clean installs, the upgrade button and configuration recovery.
-        internal static void SetRecommended(bool enabled) {
-            EnableSpineReadbackBypass = enabled;
-            EnableSharedVisualPreload = enabled;
-            EnablePreloadGcThrottle = enabled;
-        }
-
-        [ConfigSection("General", CollapsedByDefault = true)]
         [ConfigHoverTip(true)]
         public static bool EnableHarmonyModuleCache { get; set; }
 
@@ -101,9 +110,6 @@ namespace Sts2PerfCompatFix {
         [ConfigHoverTip(true)]
         public static bool EnableClaudeFoolOptimization { get; set; }
 
-        [ConfigHoverTip(true)]
-        public static bool EnableRunExternalPortraitWarmup { get; set; }
-
         [ConfigSection("Diagnostics", CollapsedByDefault = true)]
         [ConfigHoverTip(true)]
         public static bool EnableCrashDiagnostics {
@@ -143,7 +149,7 @@ namespace Sts2PerfCompatFix {
             ApplyDefaults();
         }
 
-        private static void ApplyDefaults() {
+        internal static void ApplyDailyOptimizations() {
             EnableHarmonyModuleCache = true;
             EnableGodotStringNameAsciiFastPath = true;
             EnableSpineAutoPlayerAdapter = true;
@@ -151,7 +157,7 @@ namespace Sts2PerfCompatFix {
             EnableSpirePokerOptimization = true;
             EnableQuickRestartAdapter = true;
 
-            SetRecommended(true);
+            SetCoreDefaults(true);
             EnableCombatHookCapacity = true;
             EnableRichTextSineFastPath = true;
             EnableProgressBackupText = true;
@@ -159,6 +165,11 @@ namespace Sts2PerfCompatFix {
             EnableRegentFontLookup = true;
             EnableRegentFxDemandGate = true;
             EnableClaudeFoolOptimization = true;
+        }
+
+        private static void ApplyDefaults() {
+            EnableExclusiveFullscreen = false;
+            ApplyDailyOptimizations();
             EnableRunExternalPortraitWarmup = false;
 
             EnableBasicDiagnostics = false;
@@ -291,7 +302,7 @@ namespace Sts2PerfCompatFix {
                         } catch {}
                     }
                     // If a damaged file cannot be read, do not infer consent to the new defaults.
-                    SetRecommended(false);
+                    SetCoreDefaults(false);
                     TryApplyReadOnlyConfigFallback(cfgPath, subPrefsPath);
                     CompatConfig.SetPreservedUserSubOptIns(_preservedSilOptIn, _preservedCardPileOptIn, _preservedCombatModSubsOptIn);
                     SyncToCompatConfig("ReadOnlyFallback(MigrationFailed)");
@@ -346,6 +357,7 @@ namespace Sts2PerfCompatFix {
                 if (TryReadBoolKey(dict, "EnableRichTextSineFastPath", out b)) EnableRichTextSineFastPath = b;
                 if (TryReadBoolKey(dict, "EnableProgressBackupText", out b)) EnableProgressBackupText = b;
                 if (TryReadBoolKey(dict, "EnableCardLabelColors", out b)) EnableCardLabelColors = b;
+                if (TryReadBoolKey(dict, "EnableExclusiveFullscreen", out b)) EnableExclusiveFullscreen = b;
                 if (TryReadBoolKey(dict, "EnableSpirePokerOptimization", out b)) {
                     EnableSpirePokerOptimization = b;
                 } else {
@@ -980,7 +992,8 @@ namespace Sts2PerfCompatFix {
                 EnableCombatPerfTelemetry,
                 EnableClaudeFoolOptimization,
                 EnableProgressBackupText,
-                EnableCardLabelColors
+                EnableCardLabelColors,
+                EnableExclusiveFullscreen
             );
         }
 
@@ -989,6 +1002,25 @@ namespace Sts2PerfCompatFix {
             base.SetupConfigUI(optionContainer);
             var status = new Label { Name = "Sts2CrashDiagnosticsStatus", Visible = false };
             string language = ResolveLanguageBucket(LocManager.Instance == null ? null : LocManager.Instance.Language);
+            var preset = new Label { Name = "Sts2RecommendedStatus" };
+            Action refresh = delegate {
+                if (!GodotObject.IsInstanceValid(preset) || preset.IsQueuedForDeletion()) return;
+                preset.Text = NeedsRecommended()
+                    ? Loc(language, "当前为自定义设置", "目前使用自訂設定", "Custom settings selected")
+                    : Loc(language, "已选用推荐设置", "已選用推薦設定", "Recommended settings selected");
+            };
+            EventHandler onChange = delegate { refresh(); };
+            preset.TreeEntered += delegate {
+                ConfigChanged += onChange;
+                OnConfigReloaded += refresh;
+                refresh();
+            };
+            preset.TreeExiting += delegate {
+                ConfigChanged -= onChange;
+                OnConfigReloaded -= refresh;
+            };
+            optionContainer.AddChild(preset);
+            optionContainer.MoveChild(preset, 0);
             Action update = delegate {
                 if (!GodotObject.IsInstanceValid(status) || !status.IsInsideTree() || status.IsQueuedForDeletion()) return;
                 string state = CrashDiagnostics.Status;
@@ -1107,6 +1139,11 @@ namespace Sts2PerfCompatFix {
                 "日常推薦（變更後重新啟動遊戲）",
                 "Recommended (restart after changes)"));
 
+            AddSection(entries, pfx, "Optional", Loc(bucket,
+                "可选 · 全屏与外部卡图",
+                "選用 · 全螢幕與外部卡圖",
+                "Optional display and card art"));
+
             AddSection(entries, pfx, "General", Loc(bucket,
                 "高级 · 性能细节",
                 "進階 · 效能細節",
@@ -1124,37 +1161,47 @@ namespace Sts2PerfCompatFix {
 
             AddOption(entries, pfx, "EnableRecommended",
                 Loc(bucket,
-                    "应用推荐设置",
-                    "套用建議設定",
-                    "Apply recommended settings"),
+                    "日常性能与兼容优化",
+                    "日常效能與相容性最佳化",
+                    "Everyday performance and compatibility"),
                 Loc(bucket,
-                    "同时开启动画优化、提前加载战斗资源和合并重复的内存回收。保留其他设置，重启游戏后生效。",
-                    "同時開啟動畫最佳化、提前載入戰鬥資源和合併重複的記憶體回收。保留其他設定，重新啟動遊戲後生效。",
-                    "Enables smoother animations, combat asset preloading and fewer repeated collections. Keeps all other settings. (Restart required)"));
+                    "开启下方两组高级设置中的全部常规优化。保留独占全屏、外部卡图预热和诊断设置。重启游戏后生效。",
+                    "開啟下方兩組進階設定中的所有常規最佳化。保留獨佔全螢幕、外部卡圖預載和診斷設定。重新啟動遊戲後生效。",
+                    "Enables all general and mod compatibility optimizations. Keeps exclusive fullscreen, external card art and diagnostics unchanged. (Restart required)"));
             AddSection(entries, pfx, "EnableRecommendedAction", Loc(bucket,
-                "一键启用",
-                "一鍵開啟",
-                "Enable"));
+                "一键推荐",
+                "一鍵推薦",
+                "Apply preset"));
+
+            AddOption(entries, pfx, "EnableExclusiveFullscreen",
+                Loc(bucket,
+                    "独占全屏（可选）",
+                    "獨佔全螢幕（選用）",
+                    "Exclusive fullscreen (optional)"),
+                Loc(bucket,
+                    "在 Windows 全屏游玩时尝试减少画面提交卡顿。窗口模式不受影响。切换应用时可能短暂黑屏，录屏异常时请关闭此项。重启游戏后生效。",
+                    "在 Windows 全螢幕遊玩時嘗試減少畫面提交卡頓。視窗模式不受影響。切換應用程式時可能短暫黑畫面，錄影異常時請關閉此選項。重新啟動遊戲後生效。",
+                    "May reduce stutter in fullscreen on Windows. Leaves windowed mode unchanged. Switching apps may briefly blank the screen. Turn off if screen capture has issues. (Restart required)"));
 
             AddOption(entries, pfx, "EnableHarmonyModuleCache",
                 Loc(bucket,
-                    "缓存Mod归属",
-                    "快取 Mod 歸屬",
-                    "Cache Mod Ownership"),
+                    "加快模组查找",
+                    "加快模組查找",
+                    "Faster mod lookup"),
                 Loc(bucket,
-                    "缓存模组代码的位置，减少商人皮肤重复查找换肤组件的开销。（修改后需重启游戏生效）",
-                    "快取模組程式碼的位置，減少商人造型重複尋找換裝元件的開銷。（修改後需重啟遊戲生效）",
-                    "Caches module locations and repeated merchant skin provider lookups. (Restart required)"));
+                    "记住补丁所属的模组，减少重复查找。也会加快商人皮肤组件的查找。重启游戏后生效。",
+                    "記住補丁所屬的模組，減少重複查找。也會加快商人造型元件的查找。重新啟動遊戲後生效。",
+                    "Remembers which mod owns each patch and speeds up merchant skin lookups. (Restart required)"));
 
             AddOption(entries, pfx, "EnableGodotStringNameAsciiFastPath",
                 Loc(bucket,
-                    "优化节点名转换分配逻辑",
-                    "最佳化節點名稱轉換配置邏輯",
-                    "Optimize Node Name Conversion Allocations"),
+                    "加快界面节点查找",
+                    "加快介面節點查找",
+                    "Faster UI node lookup"),
                 Loc(bucket,
-                    "优化短英文节点名的字符串转换，减少部分临时对象分配；中文等非 ASCII 名称自动走原版逻辑。（修改后需重启游戏生效）",
-                    "最佳化短英文節點名稱的字串轉換，減少部分暫存物件配置；中文等非 ASCII 名稱自動使用原版邏輯。（修改後需重啟遊戲生效）",
-                    "Reduces temporary allocations when converting short ASCII node names; non-ASCII names use the original conversion. (Restart required)"));
+                    "查找界面组件时，减少处理短英文名称所需的临时内存。中文等名称仍由游戏处理。重启游戏后生效。",
+                    "查找介面元件時，減少處理短英文名稱所需的暫存記憶體。中文等名稱仍由遊戲處理。重新啟動遊戲後生效。",
+                    "Uses less temporary memory for short ASCII names when looking up interface elements. Other names use the original game logic. (Restart required)"));
 
             AddOption(entries, pfx, "EnableSpineAutoPlayerAdapter",
                 Loc(bucket,
@@ -1192,15 +1239,15 @@ namespace Sts2PerfCompatFix {
                     "提前載入戰鬥資源",
                     "Preload combat assets"),
                 Loc(bucket,
-                    "在开局和过场提前加载可识别的卡图、标题字体和共用演出资源，减少战斗中第一次显示时的停顿。可能延长开局等待并占用更多内存。重启游戏后生效。",
-                    "在開局和轉場提前載入可辨識的卡圖、標題字型和共用演出資源，減少戰鬥中首次顯示時的停頓。可能延長開局等待並占用更多記憶體。重新啟動遊戲後生效。",
-                    "Loads supported card art, title fonts and shared effects before they first appear in combat. Starting a run can take longer and use more memory. (Restart required)"));
+                    "在开局和过场预载卡图、标题字体和共用演出资源，单人局内复用部分小型战斗纹理，减少战斗中第一次显示时的停顿。可能延长开局等待并占用更多内存。重启游戏后生效。",
+                    "在開局和轉場預載卡圖、標題字型和共用演出資源，單人局內重複使用部分小型戰鬥紋理，減少戰鬥中首次顯示時的停頓。可能延長開局等待並占用更多記憶體。重新啟動遊戲後生效。",
+                    "Preloads supported card art, title fonts and shared effects. Reuses small combat textures in single player. Starting a run can take longer and use more memory. (Restart required)"));
 
             AddOption(entries, pfx, "EnableCombatHookCapacity",
                 Loc(bucket,
-                    "战斗分配优化",
-                    "戰鬥配置最佳化",
-                    "Combat Allocation Optimizations"),
+                    "减少战斗临时内存分配",
+                    "減少戰鬥暫存記憶體配置",
+                    "Reduce temporary allocations in combat"),
                 Loc(bucket,
                     "减少出牌和回收卡牌时的重复查找与临时内存分配。若遇到战斗事件异常，可关闭此项并重启游戏。",
                     "減少出牌和回收卡牌時的重複查找與暫時記憶體配置。若遇到戰鬥事件異常，可關閉此項並重新啟動遊戲。",
@@ -1252,13 +1299,13 @@ namespace Sts2PerfCompatFix {
 
             AddOption(entries, pfx, "EnableRichTextSineFastPath",
                 Loc(bucket,
-                    "波浪文字（RichTextSine）渲染优化",
-                    "波浪文字（RichTextSine）渲染優化",
-                    "RichTextSine Wave Text Optimization"),
+                    "优化波浪文字",
+                    "最佳化波浪文字",
+                    "Smoother wavy text"),
                 Loc(bucket,
-                    "减少波浪文字效果逐字渲染时的临时对象分配，保留完整颜色、显隐与波浪动画。（修改后需重启游戏生效）",
-                    "減少波浪文字效果逐字渲染時的暫存物件配置，保留完整顏色、顯隱與波浪動畫。（修改後需重啟遊戲生效）",
-                    "Reduces per-glyph temporary allocations in RichTextSine wave text effects while preserving wave motion, color, and visibility. (Restart required)"));
+                    "减少绘制波浪文字时的临时内存占用，保留原有颜色、显隐和动画。重启游戏后生效。",
+                    "減少繪製波浪文字時的暫存記憶體用量，保留原有顏色、顯隱和動畫。重新啟動遊戲後生效。",
+                    "Uses less temporary memory when drawing wavy text. Preserves colors, visibility and motion. (Restart required)"));
 
             AddOption(entries, pfx, "EnableSpineReadbackBypass",
                 spineInactive ? Loc(bucket,
