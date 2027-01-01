@@ -14,7 +14,6 @@ namespace Sts2PerfCompatFix {
         internal const string Loader = "STS2SkinChanger.Core.ManagedSkinModLoader";
         private const string Options = "claude_fool_opts";
         private const string TableBody = "A869E53A0E6B4EF6EE9FCD17610E3E70D8E56717AB36B15766E0E0DB88381CB4";
-        private const string DiscoverBody = "41BFB99FD1041A0BEBE64E18ECD8C1A8558809EF08E3B02D28D456AFC0E2E21A";
 
         private sealed class Miss { public long Generation = -1; }
         private static readonly ConditionalWeakTable<Assembly, Miss> Missing = new ConditionalWeakTable<Assembly, Miss>();
@@ -60,7 +59,7 @@ namespace Sts2PerfCompatFix {
             if (registry.IsAdapterCompleted(key)) return;
             MethodInfo target = type.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static |
                 BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
-            if (!IlGuardHelper.MatchesBody(target, merchant ? DiscoverBody : TableBody)) {
+            if (!CanPatch(target,merchant)) {
                 registry.Record(key, name, HookInstallStatus.Unsupported, "Lookup changed");
                 return;
             }
@@ -71,17 +70,45 @@ namespace Sts2PerfCompatFix {
             });
         }
 
+        // Discover can gain more optional services without changing the
+        // loader search. Match one literal + virtual call, never cache the
+        // provider or touch the subsequent service/version checks.
+        internal static int LoaderSite(List<CodeInstruction> il) {
+            var get=typeof(Assembly).GetMethod("GetType",new Type[]{typeof(string)});
+            int site=-1;
+            for(int i=1;i<il.Count;i++) {
+                if(il[i-1].opcode!=OpCodes.Ldstr || (il[i-1].operand as string)!=Loader)continue;
+                if(site!=-1 || il[i].opcode!=OpCodes.Callvirt || !il[i].Calls(get) ||
+                    il[i].labels.Count!=0 || il[i].blocks.Count!=0)return -1;
+                site=i;
+            }
+            return site;
+        }
+
+        private static bool CanPatch(MethodInfo target,bool merchant) {
+            if(!merchant)return IlGuardHelper.MatchesBody(target,TableBody);
+            if(target==null || target.ReturnType!=typeof(void) || target.IsGenericMethod)return false;
+            try { return LoaderSite(PatchProcessor.GetOriginalInstructions(target))>=0; }
+            catch(Exception) { return false; }
+        }
+
         [HarmonyPriority(Priority.Last)]
         internal static IEnumerable<CodeInstruction> Rewrite(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod) {
-            List<CodeInstruction> il = new List<CodeInstruction>(instructions);
-            bool merchant = __originalMethod.Name == "Discover";
-            string body = merchant ? DiscoverBody : TableBody;
-            if (IlGuardHelper.ComputeCanonicalIlFingerprint(il, __originalMethod.DeclaringType) != body) return il;
-            MethodInfo from = merchant ? typeof(Assembly).GetMethod("GetType", new Type[] { typeof(string) })
-                : typeof(StringName).GetMethod("op_Implicit", new Type[] { typeof(string) });
-            MethodInfo to = typeof(ModLookupAdapter).GetMethod(merchant ? "Resolve" : "GetOptionsKey");
+            var il=new List<CodeInstruction>(instructions);
+            string body=IlGuardHelper.ComputeCanonicalIlFingerprint(il,__originalMethod.DeclaringType);
+            if (__originalMethod.Name=="Discover") {
+                // Compare to this installed version, not a historical build.
+                // If another transpiler already changed it, keep its sequence.
+                int site=LoaderSite(il);
+                if(site>=0 && IlGuardHelper.MatchesBody(__originalMethod,body))
+                    il[site]=new CodeInstruction(OpCodes.Call,typeof(ModLookupAdapter).GetMethod("Resolve"));
+                return il;
+            }
+            if(body!=TableBody)return il;
+            MethodInfo from=typeof(StringName).GetMethod("op_Implicit",new Type[]{typeof(string)});
+            MethodInfo to=typeof(ModLookupAdapter).GetMethod("GetOptionsKey");
             for (int i = 1; i < il.Count; i++) {
-                if (il[i - 1].opcode != OpCodes.Ldstr || (il[i - 1].operand as string) != (merchant ? Loader : Options) ||
+                if (il[i - 1].opcode != OpCodes.Ldstr || (il[i - 1].operand as string) != Options ||
                     !il[i].Calls(from) || il[i].labels.Count != 0 || il[i].blocks.Count != 0) continue;
                 il[i] = new CodeInstruction(OpCodes.Call, to);
             }

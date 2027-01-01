@@ -32,6 +32,7 @@ namespace Sts2PerfCompatFix {
             }
 
             Diagnostics.MainThreadId = Thread.CurrentThread.ManagedThreadId;
+            ModFiles.Initialize();
             PerfModConfig.RegisterAndSync();
             string asmLoc = null;
             try { asmLoc = typeof(ModEntry).Assembly.Location; } catch {}
@@ -67,6 +68,7 @@ namespace Sts2PerfCompatFix {
             RunExternalPortraitWarmupAdapter.TryInstall(_registry);
             RunAssets.Install(_registry);
             CombatTextureReuse.Install(_registry);
+            CombatTextureReuse.InstallConsumption(_registry);
             LabelMetrics.Install(_registry);
             PreloadGcThrottleAdapter.TryInstall(_registry);
             GodotStringNameAsciiAdapter.TryInstall(_registry);
@@ -99,20 +101,25 @@ namespace Sts2PerfCompatFix {
         }
 
         private static void OnAssemblyLoad(object sender, AssemblyLoadEventArgs args) {
-            if (args != null && args.LoadedAssembly != null) {
+            if (!Diagnostics.IsShuttingDown && args != null && args.LoadedAssembly != null) {
                 HarmonyModuleCacheAdapter.OnAssemblyLoadEvent();
                 if (_registry != null) {
-                    // Only enqueue from AssemblyLoad; install patches on main thread
+                    // The existing frame monitor drains this even with diagnostics off.
+                    // AssemblyLoad can run on a loader thread or during teardown.
                     _registry.EnqueueAssemblyLoad(args.LoadedAssembly);
-                    try {
-                        Callable.From(new Action(DrainPendingAssembliesOnMainThread)).CallDeferred();
-                    } catch {}
                 }
             }
         }
 
+        internal static void DetachAssemblyHook() {
+            if (!_assemblyHookAttached) return;
+            AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
+            _assemblyHookAttached = false;
+        }
+
         private static void DrainPendingAssembliesOnMainThread() {
-            if (_registry == null || Thread.CurrentThread.ManagedThreadId != Diagnostics.MainThreadId) return;
+            if (Diagnostics.IsShuttingDown || _registry == null || Thread.CurrentThread.ManagedThreadId != Diagnostics.MainThreadId) return;
+            TemporaryTimers.Pump(_registry);
             GodotStringNameAsciiAdapter.TryRunNativeSelfTestOnceOnMainThread();
             // Must run independently of whether _registry has unexamined mod assemblies pending.
             HarmonyModuleCacheAdapter.TryPumpSafeRebuild();

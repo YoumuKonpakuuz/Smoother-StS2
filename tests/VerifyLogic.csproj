@@ -21,6 +21,15 @@
   <ItemGroup>
     <Compile Include="..\src\**\*.cs" />
     <Compile Include="VerifyLogic.cs" />
+    <Compile Include="InteropTests.cs" />
+    <Compile Include="ResourceWorkflowTests.cs" />
+    <Compile Include="LifetimeTests.cs" />
+    <Compile Include="OwnerCacheTests.cs" />
+    <Compile Include="../docs/author-kit/OwnerCacheV1.cs.txt" Link="OwnerCacheV1.cs" />
+    <Compile Include="CacheDiscoveryTests.cs" />
+    <Compile Include="ImpactTests.cs" />
+    <Compile Include="GlyphTests.cs" />
+    <Compile Include="CombatPatchTests.cs" />
     <Compile Include="LegacyConfigCalls.cs" />
     <Compile Include="RegentV112RegressionTests.cs" />
     <Compile Include="Beta3AllocOptimizationTests.cs" />

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "resources": [
+    "res://ExampleHero/art/energy.png",
+    {
+      "path": "res://ExampleHero/effects/start.tscn",
+      "characters": ["EXAMPLE_HERO"],
+      "priority": 80,
+      "kiB": 3072
+    },
+    {
+      "path": "res://ExampleHero/art/pooled.png",
+      "managed": true
+    }
+  ]
+}

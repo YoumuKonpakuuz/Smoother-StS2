@@ -1,0 +1,23 @@
+// Optional file for an author who already caches a resource in C#.
+// Include in YOUR mod's project, never in the game's mods directory as loose source.
+// Replace the commented example with your real shared cache call. Leaving this
+// method empty performs no warmup. Keep the ordinary demand path unchanged.
+// 可选。放进拥有资源的模组源码项目。仅填写已有缓存的取用方法，保留真正播放时的按需取用。
+// 普通贴图清单不需要这个文件。空模板不做任何准备。
+namespace SmootherIntegration {
+    internal static class OwnerCacheV1 {
+        // @self = a character defined by this mod. Skins and shared libraries
+        // should provide exact IDs, e.g. "SILENT" or "SILENT,DEFECT".
+        public const string Characters = "@self";
+
+        // Conservative cost per entry including related textures. 1..8192 KiB.
+        public const int KiBPerEntry = 1024;
+
+        // Called at first combat setup. Slot 0 first. Return null to stop.
+        // Example: if (index == 0) return HitEffect.GetSharedShader();
+        // Do not allocate a private copy. Do not start or advance an effect.
+        public static Godot.Resource Prepare(string hero, int index) {
+            return null;
+        }
+    }
+}

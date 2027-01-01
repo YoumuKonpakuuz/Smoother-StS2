@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Reflection.Emit;
 using System.Threading;
 using Godot;
 using HarmonyLib;
@@ -271,47 +270,11 @@ namespace Sts2PerfCompatFix {
         }
 
         private static Func<object, object, bool> BuildTryGetStateExistsDelegate(Type tblType, Type cardType, Type stateType, MethodInfo mTryGet) {
-            try {
-                DynamicMethod dm = new DynamicMethod(
-                    "RegentTextHasState",
-                    typeof(bool),
-                    new Type[] { typeof(object), typeof(object) },
-                    typeof(RegentTextAndTinyCardAdapter).Module,
-                    true
-                );
-                ILGenerator il = dm.GetILGenerator();
-                LocalBuilder locState = il.DeclareLocal(stateType);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, tblType);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Castclass, cardType);
-                il.Emit(OpCodes.Ldloca_S, locState);
-                il.Emit(OpCodes.Callvirt, mTryGet);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, object, bool>)dm.CreateDelegate(typeof(Func<object, object, bool>));
-            } catch {
-                return null;
-            }
+            return BoundCalls.Bind<Func<object,object,bool>>("Contains", new[] { tblType, cardType, stateType }, mTryGet);
         }
 
         private static Func<object, bool> BuildDocHasFormattingDelegate(Type docType, MethodInfo mHasFmtGet) {
-            try {
-                DynamicMethod dm = new DynamicMethod(
-                    "RegentDocHasFormatting",
-                    typeof(bool),
-                    new Type[] { typeof(object) },
-                    typeof(RegentTextAndTinyCardAdapter).Module,
-                    true
-                );
-                ILGenerator il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, docType);
-                il.Emit(OpCodes.Callvirt, mHasFmtGet);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-            } catch {
-                return null;
-            }
+            return BoundCalls.Bind<Func<object,bool>>("Boolean", new[] { docType }, mHasFmtGet);
         }
 
         private static void RecordTextUnsupported(PatchRegistry registry, string adapterKey, string targetDesc, string reason) {

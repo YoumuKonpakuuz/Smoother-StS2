@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
 using Godot;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Managers;
@@ -9,7 +11,7 @@ using MegaCrit.Sts2.Core.Saves.Managers;
 namespace Sts2PerfCompatFix {
     internal static class QuickRestartAdapter {
         private static readonly HasRunSaveCache Cache = new HasRunSaveCache(Math.Max(1L, Stopwatch.Frequency / 5L)); // 200 ms monotonic TTL
-        private static Func<bool> _qrIsHolding;
+        private static FieldInfo _holdingField, _triggeredField;
         private static Func<bool> _qrTriggered;
         private static Action<object> _qrHideAndReset;
         private static QuickRestartScopeState _scope;
@@ -62,13 +64,14 @@ namespace Sts2PerfCompatFix {
                     return AdapterInstallResult.Failed;
                 }
 
-                _qrIsHolding = System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Field(null, fHold)).Compile();
-                _qrTriggered = System.Linq.Expressions.Expression.Lambda<Func<bool>>(System.Linq.Expressions.Expression.Field(null, fTrig)).Compile();
-                System.Linq.Expressions.ParameterExpression instParam = System.Linq.Expressions.Expression.Parameter(typeof(object), "inst");
-                _qrHideAndReset = System.Linq.Expressions.Expression.Lambda<Action<object>>(
-                    System.Linq.Expressions.Expression.Call(System.Linq.Expressions.Expression.Convert(instParam, indicatorType), mHide),
-                    instParam
-                ).Compile();
+                _holdingField = fHold;
+                _triggeredField = fTrig;
+                _qrTriggered = delegate { return (bool)fTrig.GetValue(null); };
+                _qrHideAndReset = BoundCalls.Bind<Action<object>>("Apply", new[] { indicatorType }, mHide);
+                if (_qrHideAndReset == null) {
+                    registry.Record(adapterKey, "HideAndReset", HookInstallStatus.Unsupported, "Unable to bind instance action");
+                    return AdapterInstallResult.Failed;
+                }
 
                 MethodInfo preProc = typeof(QuickRestartAdapter).GetMethod("BeforeHoldProcess", BindingFlags.NonPublic | BindingFlags.Static);
                 MethodInfo finProc = typeof(QuickRestartAdapter).GetMethod("FinalizerHoldProcess", BindingFlags.NonPublic | BindingFlags.Static);
@@ -82,6 +85,9 @@ namespace Sts2PerfCompatFix {
                 MethodInfo finHasSave = typeof(QuickRestartAdapter).GetMethod("FinalizerHasRunSave", BindingFlags.NonPublic | BindingFlags.Static);
 
                 if (!registry.TryPatchExact(adapterKey, "HoldProgressIndicator._Process(double)", mProcess, false, typeof(void), new Type[] { typeof(double) }, preProc, null, finProc, applied)) return AdapterInstallResult.Failed;
+                var guard = typeof(QuickRestartAdapter).GetMethod("GuardIdle", BindingFlags.NonPublic | BindingFlags.Static);
+                if (!registry.TryTranspile(adapterKey, "HoldProgressIndicator._Process(idle)", mProcess, guard, applied))
+                    return AdapterInstallResult.Failed;
                 if (!registry.TryPatchExact(adapterKey, "HoldProgressIndicator.HideAndReset()", mHide, false, typeof(void), Type.EmptyTypes, null, postHide, null, applied)) return AdapterInstallResult.Failed;
                 if (!registry.TryPatchExact(adapterKey, "Restarter.CanRestart()", mCanRestart, true, typeof(bool), Type.EmptyTypes, preCan, null, finCan, applied)) return AdapterInstallResult.Failed;
                 if (!registry.TryPatchExact(adapterKey, "Restarter.RestartRoomAsync()", mRestartAsync, true, null, Type.EmptyTypes, preRestart, null, finRestart, applied)) return AdapterInstallResult.Failed;
@@ -112,7 +118,7 @@ namespace Sts2PerfCompatFix {
                 _hooksCommitted = false;
                 _scope = default(QuickRestartScopeState);
                 _idleState.Reset();
-                _qrIsHolding = null;
+                _holdingField = _triggeredField = null;
                 _qrTriggered = null;
                 _qrHideAndReset = null;
                 Cache.Invalidate();
@@ -156,21 +162,43 @@ namespace Sts2PerfCompatFix {
             _idleState.Reset();
         }
 
-        private static bool BeforeHoldProcess(object __instance, out CallScope __state) {
-            __state = default(CallScope);
-            if (_qrIsHolding == null || _qrTriggered == null) return true;
+        // Read the same fields already used by the indicator. Reading two bools
+        // via FieldInfo.GetValue on every idle frame would box both of them.
+        private static IEnumerable<CodeInstruction> GuardIdle(IEnumerable<CodeInstruction> instructions, ILGenerator generator) {
+            return GuardFields(instructions, generator, _holdingField, _triggeredField);
+        }
 
-            if (!EvaluateHoldProcessActive(_qrIsHolding(), _qrTriggered())) {
-                CanvasItem ci = __instance as CanvasItem;
-                Godot.Range rng = __instance as Godot.Range;
-                if ((ci != null && ci.Visible) || (rng != null && rng.Value != 0.0)) {
-                    if (_qrHideAndReset != null) _qrHideAndReset(__instance);
-                }
-                return false;
+        internal static IEnumerable<CodeInstruction> GuardFields(IEnumerable<CodeInstruction> instructions,
+                                                                ILGenerator generator, FieldInfo hold, FieldInfo triggered) {
+            var body = new List<CodeInstruction>(instructions);
+            if (body.Count==0 || hold==null || triggered==null ||
+                !body.Exists(c => c.opcode==OpCodes.Ldsfld && hold.Equals(c.operand)) ||
+                !body.Exists(c => c.opcode==OpCodes.Ldsfld && triggered.Equals(c.operand)))
+                throw new NotSupportedException("QuickRestart indicator no longer reads both fields");
+            var run = generator.DefineLabel();
+            body[0].labels.Add(run);
+            yield return new CodeInstruction(OpCodes.Ldarg_0);
+            yield return new CodeInstruction(OpCodes.Ldsfld,hold);
+            yield return new CodeInstruction(OpCodes.Ldsfld,triggered);
+            yield return new CodeInstruction(OpCodes.Call,typeof(QuickRestartAdapter)
+                .GetMethod("ShouldRunIndicator",BindingFlags.NonPublic|BindingFlags.Static));
+            yield return new CodeInstruction(OpCodes.Brtrue,run);
+            yield return new CodeInstruction(OpCodes.Ret);
+            foreach (var code in body) yield return code;
+        }
+
+        private static bool ShouldRunIndicator(object instance, bool holding, bool triggered) {
+            if (EvaluateHoldProcessActive(holding,triggered)) return true;
+            CanvasItem ci = instance as CanvasItem;
+            Godot.Range rng = instance as Godot.Range;
+            if ((ci != null && ci.Visible) || (rng != null && rng.Value != 0.0)) {
+                if (_qrHideAndReset != null) _qrHideAndReset(instance);
             }
+            return false;
+        }
 
+        private static void BeforeHoldProcess(out CallScope __state) {
             __state = DepthTracker.EnterMainThread(ref _scope.UiHoldDepth, Diagnostics.MainThreadId, false);
-            return true;
         }
 
         private static Exception FinalizerHoldProcess(ref CallScope __state, Exception __exception) {
@@ -218,8 +246,8 @@ namespace Sts2PerfCompatFix {
         }
 
         private static bool BeforeHasRunSave(object __instance, out HasRunSaveAttempt __state, ref bool __result) {
-            bool triggered = _qrTriggered == null || _qrTriggered();
-            bool allowCache = _scope.AllowUiCache(Diagnostics.MainThreadId, triggered, _hooksCommitted);
+            bool allowCache = _scope.AllowUiCache(Diagnostics.MainThreadId, false, _hooksCommitted)
+                && _qrTriggered != null && !_qrTriggered();
             if (!allowCache) {
                 __state = default(HasRunSaveAttempt);
                 return true;

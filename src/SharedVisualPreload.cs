@@ -30,6 +30,7 @@ namespace Sts2PerfCompatFix {
         object LoadThreadedGet(string path);
         bool IsValidInstance(object obj);
         bool IsExpectedVisualResource(object obj);
+        int TrialTextureKiB(string path,object obj);
         long EstimateResourceBytes(object obj);
         long GetTimestamp();
     }
@@ -333,6 +334,11 @@ namespace Sts2PerfCompatFix {
             return scope == PreloadRetentionScope.Combat ? _currentGeneration : _runGeneration;
         }
 
+        internal bool IsScheduled(string path) {
+            return IsPathActiveInOtherScopeOrCurrent(path) || _drainingRequests.ContainsKey(path) ||
+                _unconfirmedPaths.ContainsKey(path);
+        }
+
         private bool IsPathActiveInOtherScopeOrCurrent(string path) {
             int retGen;
             if (_retainedGeneration.TryGetValue(path, out retGen) && retGen == _currentGeneration) {
@@ -352,6 +358,22 @@ namespace Sts2PerfCompatFix {
             return false;
         }
 
+        // Surplus slots are used only during the first combat setup.
+        // New card requests keep priority under queue and retention pressure.
+        private Dictionary<string,int> _spare;
+        private bool _spareClosed;
+        internal bool EnqueueSpare(string path,int kib) {
+            if (_spareClosed || !CacheDiscovery.ImpactSize(kib) || string.IsNullOrEmpty(path) || (_spare!=null &&
+                (_spare.Count>=CacheDiscovery.MaxImpact || _spare.ContainsKey(path))) ||
+                _pendingQueue.Count+CacheDiscovery.MaxImpact>=_maxQueue ||
+                _seenGenerationPaths.Count+CacheDiscovery.MaxImpact>=_maxSeenHistory ||
+                !EnqueueCandidate(path,PreloadRetentionScope.Combat,false))return false;
+            if(_spare==null)_spare=new Dictionary<string,int>(StringComparer.Ordinal);
+            _spare.Add(path,kib);
+            return true;
+        }
+        internal void CloseSpareWindow() { _spareClosed=true; }
+
         public bool EnqueueCandidate(string path) {
             return EnqueueCandidate(path, PreloadRetentionScope.Combat, true);
         }
@@ -365,6 +387,9 @@ namespace Sts2PerfCompatFix {
             }
 
             if (scope == PreloadRetentionScope.Combat) {
+                // A normal card request can arrive after an optional one was
+                // queued. Keep the one ticket and remove its setup-only expiry.
+                if (_spare!=null)_spare.Remove(path);
                 if (_seenGenerationPaths.Contains(path) || IsPathActiveInOtherScopeOrCurrent(path)) {
                     _dedupSkippedCount++;
                     return false;
@@ -455,6 +480,7 @@ namespace Sts2PerfCompatFix {
         private void InvalidateScope(PreloadRetentionScope scope, string reason) {
             if (scope == PreloadRetentionScope.Combat) {
                 _currentGeneration++;
+                _spare=null;_spareClosed=false;
                 DropQueueEntriesForScope(_pendingQueue, PreloadRetentionScope.Combat);
                 _seenGenerationPaths.Clear();
             } else {
@@ -916,7 +942,13 @@ namespace Sts2PerfCompatFix {
                 }
 
                 if (_host.IsValidInstance(res)) {
-                    if (_host.IsExpectedVisualResource(res)) {
+                    // A loaded path can be remapped or overridden by another pack.
+                    // Consume our ticket but do not keep mismatched extra images.
+                    int charge=0;
+                    bool trial=scope==PreloadRetentionScope.Combat && _spare!=null &&
+                        _spare.TryGetValue(entry.Path,out charge);
+                    if (_host.IsExpectedVisualResource(res) &&
+                        (!trial || _host.TrialTextureKiB(entry.Path,res)==charge)) {
                         long estBytes = _host.EstimateResourceBytes(res);
                         if (estBytes < 0L) estBytes = 0L;
                         if (scope == PreloadRetentionScope.Combat) {
@@ -954,6 +986,8 @@ namespace Sts2PerfCompatFix {
                 return;
             }
 
+            bool spare=_spare!=null && _spare.ContainsKey(path);
+            if (spare && (_retainedList.Count>=_maxRetained || _retainedBytes>_maxRetainedBytes-estimatedBytes))return;
             while (_retainedList.Count > 0 && (_retainedList.Count >= _maxRetained || (_retainedBytes > _maxRetainedBytes - estimatedBytes))) {
                 RetainedEntry oldest = _retainedList[0];
                 _retainedList.RemoveAt(0);
@@ -963,7 +997,7 @@ namespace Sts2PerfCompatFix {
                 _evictedCount++;
             }
 
-            _retainedList.Add(new RetainedEntry {
+            _retainedList.Insert(spare?0:_retainedList.Count,new RetainedEntry {
                 Path = path,
                 Resource = res,
                 Generation = generation,
@@ -1076,7 +1110,13 @@ namespace Sts2PerfCompatFix {
                     else _runDedupSkippedCount++;
                     continue;
                 }
-                if (IsRetainedForCurrentGeneration(entry.Path)) {
+                if (_spareClosed && entry.Scope==PreloadRetentionScope.Combat &&
+                    _spare!=null && _spare.ContainsKey(entry.Path)) {
+                    _seenGenerationPaths.Remove(entry.Path);
+                    _spare.Remove(entry.Path);
+                    continue;
+                }
+                if (RunAssets.Reserved(entry.Path) || IsRetainedForCurrentGeneration(entry.Path)) {
                     if (entry.Scope == PreloadRetentionScope.Combat) _dedupSkippedCount++;
                     else _runDedupSkippedCount++;
                     continue;
@@ -1157,6 +1197,10 @@ namespace Sts2PerfCompatFix {
 
             public bool IsExpectedVisualResource(object obj) {
                 return obj is Texture2D;
+            }
+
+            public int TrialTextureKiB(string path,object obj) {
+                return CacheDiscovery.TextureCharge(path,obj);
             }
 
             public long EstimateResourceBytes(object obj) {
@@ -1279,7 +1323,10 @@ namespace Sts2PerfCompatFix {
             CombatTextureReuse.Begin();
             _coordinator.InvalidateGeneration("CombatSetUp");
             CollectActiveCombatCandidates(state);
+            CacheDiscovery.Submit(_coordinator);
         }
+
+        internal static void CloseSpareWindow() { _coordinator.CloseSpareWindow(); }
 
         public static void OnCardGeneratedForCombat(CardModel card) {
             if (!IsActive || card == null) return;
@@ -1288,6 +1335,7 @@ namespace Sts2PerfCompatFix {
 
         public static void OnCombatEnded() {
             CombatTextureReuse.End();
+            RunAssets.EndFirstCombat();
             if (!IsActive) return;
             _coordinator.InvalidateGeneration("CombatEnded");
         }
@@ -1300,7 +1348,7 @@ namespace Sts2PerfCompatFix {
         }
 
         public static void OnRunCleanedUp(string reason) {
-            CombatTextureReuse.Release();
+            if (System.Environment.CurrentManagedThreadId == Diagnostics.MainThreadId) RunAssets.Release();
             WarmupActivityGate.TrackRunPortraitActivities = false;
             if (_coordinator.HasScopePendingCleanupWork(PreloadRetentionScope.RunExternalPortrait)) {
                 _coordinator.InvalidateRunGeneration(reason ?? "RunCleanedUp");
@@ -1315,6 +1363,10 @@ namespace Sts2PerfCompatFix {
                 return _coordinator.ShutdownNonBlocking();
             }
             return _coordinator.MarkProcessExitWithoutMainThreadDrain();
+        }
+
+        internal static bool IsScheduled(string path) {
+            return _coordinator.IsScheduled(path);
         }
 
         public static bool IsRetainedForCurrentGeneration(string path) {

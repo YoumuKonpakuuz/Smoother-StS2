@@ -169,8 +169,11 @@ namespace Sts2PerfCompatFix {
             PropertyInfo pEntryController = entryType != null ? entryType.GetProperty("SupermassiveController", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static) : null;
             MethodInfo mGetController = pEntryController != null ? pEntryController.GetGetMethod(true) : null;
 
-            if (mVfxGetter == null || (roomType == typeof(NCombatRoom) && mIsMe == null) || (entryType != null && mGetController == null)) {
-                RecordUnsupported(registry, adapterKey, "SupermassivePatch.Dependencies", "Expected CombatVfxContainer/LocalContext.IsMe/Entry getter missing");
+            // Older releases store a single controller on Entry. Newer ones keep
+            // a player-keyed cache in the patch. A missing getter alone is never proof.
+            if (mVfxGetter == null || (roomType == typeof(NCombatRoom) &&
+                (entryType == null || (mGetController != null && mIsMe == null)))) {
+                RecordUnsupported(registry, adapterKey, "SupermassivePatch.Dependencies", "Missing VFX, Entry or local-player metadata");
                 return false;
             }
 
@@ -283,9 +286,10 @@ namespace Sts2PerfCompatFix {
             MethodBody body = null;
             try { body = ensureMethod.GetMethodBody(); } catch { body = null; }
             IList<LocalVariableInfo> locals = body != null ? body.LocalVariables : null;
+            bool perPlayer = UsesPlayerArgument(roomType, expectedGetController);
             if (locals == null || locals.Count != 4 ||
                 locals[0].LocalType != roomType ||
-                locals[1].LocalType != playerType ||
+                locals[1].LocalType != (perPlayer ? controllerType : playerType) ||
                 locals[2].LocalType != creatureNodeType ||
                 locals[3].LocalType != controllerType) {
                 reason = "LocalLayoutMismatch";
@@ -319,6 +323,14 @@ namespace Sts2PerfCompatFix {
             if (newobjCount != 1 || createIdx < 5 || createIdx + 1 >= instructions.Count) {
                 reason = "UnexpectedNewobjCount(" + newobjCount + ")";
                 return false;
+            }
+
+            if (perPlayer) {
+                if (!VerifyPlayerCache(ensureMi, playerType, controllerType, expectedVfxGetter, instructions, createIdx)) {
+                    reason = "PlayerCacheLayoutMismatch";
+                    return false;
+                }
+                return true;
             }
 
             bool seenGetController = expectedGetController == null;
@@ -366,6 +378,52 @@ namespace Sts2PerfCompatFix {
             }
 
             return true;
+        }
+
+        private static bool UsesPlayerArgument(Type room, MethodInfo getter) {
+            return room == typeof(NCombatRoom) && getter == null;
+        }
+
+        // Confirm the owner, the cache-hit return and the guarded allocation
+        // together. Never read local 1 as a Player in the player-keyed layout.
+        private static bool VerifyPlayerCache(MethodInfo ensure, Type player, Type controller,
+            MethodInfo vfx, List<CodeInstruction> il, int i) {
+            if (i < 19 || i + 16 != il.Count || player != typeof(Player) || ensure.DeclaringType == null ||
+                vfx == null || CountBranchesTargeting(il, i) != 1) return false;
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            Type patch = ensure.DeclaringType;
+            Type dict = typeof(Dictionary<,>).MakeGenericType(player, controller);
+            FieldInfo cache = patch.GetField("Controllers", flags);
+            if (cache == null || !cache.IsInitOnly || cache.FieldType != dict) return false;
+            Type settings = patch.Assembly.GetType("RegentFX.Scripts.Setting", false);
+            MethodInfo show = settings == null ? null : settings.GetMethod("CanShowEffects", flags, null, new[] { player }, null);
+            if (show == null || show.ReturnType != typeof(bool)) return false;
+            int check = il.FindIndex(x => IlGuardHelper.IsCallTo(x, OpCodes.Call, show));
+            if (check < 1 || check >= i - 18 || !IlGuardHelper.IsLdargIndex(il[check - 1], 0) ||
+                !IlGuardHelper.IsBranchTo(il, check + 1, OpCodes.Brfalse_S, OpCodes.Brfalse, i - 18) ||
+                il[i - 18].opcode != OpCodes.Ldnull || il[i - 17].opcode != OpCodes.Ret) return false;
+
+            MethodInfo lookup = dict.GetMethod("TryGetValue", new[] { player, controller.MakeByRefType() });
+            MethodInfo add = dict.GetMethod("Add", new[] { player, controller });
+            MethodInfo init = controller.GetMethod("Initialize", BindingFlags.Instance | BindingFlags.Public |
+                BindingFlags.NonPublic, null, new[] { typeof(NCreature), player }, null);
+            return IlGuardHelper.IsFieldAccess(il[i - 16], OpCodes.Ldsfld, cache) &&
+                IlGuardHelper.IsLdargIndex(il[i - 15], 0) && IlGuardHelper.IsLdlocaIndex(il[i - 14], 1) &&
+                IlGuardHelper.IsCallTo(il[i - 13], OpCodes.Callvirt, lookup) &&
+                IlGuardHelper.IsBranchTo(il, i - 12, OpCodes.Brfalse_S, OpCodes.Brfalse, i - 9) &&
+                IlGuardHelper.IsLdlocIndex(il[i - 11], 1) && il[i - 10].opcode == OpCodes.Ret &&
+                IlGuardHelper.IsLdlocIndex(il[i - 9], 0) && IlGuardHelper.IsLdargIndex(il[i - 8], 0) &&
+                IlGuardHelper.IsStlocIndex(il[i - 5], 2) && IlGuardHelper.IsLdlocIndex(il[i - 4], 2) &&
+                IlGuardHelper.IsBranchTo(il, i - 3, OpCodes.Brtrue_S, OpCodes.Brtrue, i) &&
+                il[i - 2].opcode == OpCodes.Ldnull && il[i - 1].opcode == OpCodes.Ret &&
+                IlGuardHelper.IsStlocIndex(il[i + 1], 3) && IlGuardHelper.IsLdlocIndex(il[i + 2], 0) &&
+                IlGuardHelper.IsCallTo(il[i + 3], OpCodes.Callvirt, vfx) &&
+                IlGuardHelper.IsLdlocIndex(il[i + 6], 3) && IlGuardHelper.IsLdlocIndex(il[i + 7], 2) &&
+                IlGuardHelper.IsLdargIndex(il[i + 8], 0) && IlGuardHelper.IsCallTo(il[i + 9], OpCodes.Callvirt, init) &&
+                IlGuardHelper.IsFieldAccess(il[i + 10], OpCodes.Ldsfld, cache) &&
+                IlGuardHelper.IsLdargIndex(il[i + 11], 0) && IlGuardHelper.IsLdlocIndex(il[i + 12], 3) &&
+                IlGuardHelper.IsCallTo(il[i + 13], OpCodes.Callvirt, add) &&
+                IlGuardHelper.IsLdlocIndex(il[i + 14], 3) && il[i + 15].opcode == OpCodes.Ret;
         }
 
         private static int CountBranchesTargeting(List<CodeInstruction> il, int targetIdx) {
@@ -417,7 +475,8 @@ namespace Sts2PerfCompatFix {
             for (int i = 0; i < src.Count; i++) {
                 if (i == createIdx) {
                     Label createLabel = ilGen.DefineLabel();
-                    CodeInstruction loadPlayer = new CodeInstruction(OpCodes.Ldloc_1);
+                    CodeInstruction loadPlayer = new CodeInstruction(UsesPlayerArgument(_targetRoomType, _targetGetController)
+                        ? OpCodes.Ldarg_0 : OpCodes.Ldloc_1);
                     if (src[i].labels != null && src[i].labels.Count > 0) {
                         loadPlayer.labels.AddRange(src[i].labels);
                     }

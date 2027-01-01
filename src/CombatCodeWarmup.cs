@@ -64,6 +64,7 @@ namespace Sts2PerfCompatFix {
         // setups that do not use the standard patches. Already running JIT calls
         // finish naturally. Never interrupt CLR internals.
         internal static void PauseForCombat() {
+            TemporaryTimers.CombatStarted();
             if (_finished || !_started || _result != null) return;
             Budget.Set(0);
         }
@@ -168,6 +169,8 @@ namespace Sts2PerfCompatFix {
                     int threads = mode == "1" ? 1 : CommonPreparation.WorkerCount(Environment.ProcessorCount);
                     var prepared = new CommonPreparation(module,active);
                     _result = prepared.Prepare(threads, started, out _summary);
+                    // Optional lifetime discovery never delays the worker result or starts a second JIT pass.
+                    try { TemporaryTimers.Discover(active); } catch (Exception) { }
                     return;
                 } catch (Exception) {
                     AdaptiveCapture.CancelCapture();

@@ -822,48 +822,11 @@ namespace Sts2PerfCompatFix {
         }
 
         private static Action<string, object, object> BuildStateOpDelegate(MethodInfo target, Type rectType, Type dictType) {
-            try {
-                DynamicMethod dm = new DynamicMethod(
-                    "RegentStateOp_" + target.Name,
-                    typeof(void),
-                    new Type[] { typeof(string), typeof(object), typeof(object) },
-                    typeof(RegentPortraitAdapter).Module,
-                    true
-                );
-                ILGenerator il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Castclass, rectType);
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Castclass, dictType);
-                il.Emit(OpCodes.Call, target);
-                il.Emit(OpCodes.Ret);
-                return (Action<string, object, object>)dm.CreateDelegate(typeof(Action<string, object, object>));
-            } catch {
-                return null;
-            }
+            return BoundCalls.Bind<Action<string,object,object>>("State", new[] { rectType, dictType }, target);
         }
 
         private static Action<object, object> BuildApplyTexDelegate(MethodInfo target, Type rectType, Type texType) {
-            try {
-                DynamicMethod dm = new DynamicMethod(
-                    "RegentApplyTex_" + target.Name,
-                    typeof(void),
-                    new Type[] { typeof(object), typeof(object) },
-                    typeof(RegentPortraitAdapter).Module,
-                    true
-                );
-                ILGenerator il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, rectType);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Castclass, texType);
-                il.Emit(OpCodes.Call, target);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, object>)dm.CreateDelegate(typeof(Action<object, object>));
-            } catch {
-                return null;
-            }
+            return BoundCalls.Bind<Action<object,object>>("Texture", new[] { rectType, texType }, target);
         }
 
         private static bool HasTextureOrGodotObjectMember(Type targetType, Type textureType, out string memberDesc) {
@@ -1382,31 +1345,7 @@ namespace Sts2PerfCompatFix {
             MethodInfo setId = pTargetId != null ? pTargetId.GetSetMethod(true) : null;
             MethodInfo setRect = pTarget != null ? pTarget.GetSetMethod(true) : null;
             if (ctor == null || setId == null || setRect == null) return null;
-            try {
-                DynamicMethod dm = new DynamicMethod(
-                    "RegentNewAnimBinding",
-                    typeof(object),
-                    new Type[] { typeof(ulong), typeof(object) },
-                    typeof(RegentPortraitAdapter).Module,
-                    true
-                );
-                ILGenerator il = dm.GetILGenerator();
-                LocalBuilder loc = il.DeclareLocal(bindingType);
-                il.Emit(OpCodes.Newobj, ctor);
-                il.Emit(OpCodes.Stloc, loc);
-                il.Emit(OpCodes.Ldloc, loc);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Callvirt, setId);
-                il.Emit(OpCodes.Ldloc, loc);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Castclass, rectType);
-                il.Emit(OpCodes.Callvirt, setRect);
-                il.Emit(OpCodes.Ldloc, loc);
-                il.Emit(OpCodes.Ret);
-                return (Func<ulong, object, object>)dm.CreateDelegate(typeof(Func<ulong, object, object>));
-            } catch {
-                return null;
-            }
+            return BoundCalls.Bind<Func<ulong,object,object>>("Binding", new[] { bindingType, rectType }, ctor, setId, setRect);
         }
 
         private static bool OnlyOwnedTranspilerPresent(MethodBase method) {

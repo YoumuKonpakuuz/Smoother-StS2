@@ -282,7 +282,8 @@ namespace Sts2PerfCompatFix {
             if (!string.IsNullOrEmpty(cfgPath)) {
                 subPrefsPath = GetBeta5SubPrefsPath(cfgPath);
 
-                if (MigrateUserConfigFile(cfgPath, subPrefsPath, nonOverwritingBackupCreator, ConfigMigrationScope.All, out migrationNote)) {
+                bool migrated = MigrateUserConfigFile(cfgPath, subPrefsPath, nonOverwritingBackupCreator, ConfigMigrationScope.All, out migrationNote);
+                if (migrated) {
                     if (infoLog != null) {
                         try { infoLog("[Sts2PerfCompatFix] Migrated BaseLib config: " + migrationNote); } catch {}
                     }
@@ -312,7 +313,10 @@ namespace Sts2PerfCompatFix {
                 bool? silOpt;
                 bool? cardOpt;
                 bool? subsOpt;
-                LoadBeta5SubPrefs(subPrefsPath, out silOpt, out cardOpt, out subsOpt);
+                if (ModFiles.Current != null)
+                    ParseSubPrefs(ModFiles.Current.ReadPreferences(subPrefsPath, migrated), out silOpt, out cardOpt, out subsOpt);
+                else
+                    LoadBeta5SubPrefs(subPrefsPath, out silOpt, out cardOpt, out subsOpt);
                 _preservedSilOptIn = silOpt;
                 _preservedCardPileOptIn = cardOpt;
                 _preservedCombatModSubsOptIn = subsOpt;
@@ -821,9 +825,20 @@ namespace Sts2PerfCompatFix {
             combatModSubsOptIn = null;
             if (string.IsNullOrEmpty(subPrefsPath) || !File.Exists(subPrefsPath)) return;
             try {
-                string raw = DecodeUtf8StripBom(File.ReadAllBytes(subPrefsPath));
-                if (string.IsNullOrWhiteSpace(raw)) return;
-                Dictionary<string, string> dict = JsonSerializer.Deserialize<Dictionary<string, string>>(raw);
+                ParseSubPrefs(File.ReadAllBytes(subPrefsPath), out silOptIn, out cardPileOptIn, out combatModSubsOptIn);
+            } catch (Exception) { }
+        }
+
+        internal static bool ValidSubPrefs(byte[] bytes) {
+            try { return JsonSerializer.Deserialize<Dictionary<string,string>>(DecodeUtf8StripBom(bytes)) != null; }
+            catch (Exception) { return false; }
+        }
+
+        private static void ParseSubPrefs(byte[] bytes, out bool? silOptIn, out bool? cardPileOptIn, out bool? combatModSubsOptIn) {
+            silOptIn = cardPileOptIn = combatModSubsOptIn = null;
+            if (bytes == null) return;
+            try {
+                Dictionary<string,string> dict = JsonSerializer.Deserialize<Dictionary<string,string>>(DecodeUtf8StripBom(bytes));
                 if (dict == null) return;
                 silOptIn = TryReadTrueOnlyOptIn(dict, "EnableSpirePokerSilhouetteMaskFastPath");
                 cardPileOptIn = TryReadTrueOnlyOptIn(dict, "EnableCardModelPileFastPath");
@@ -1239,9 +1254,9 @@ namespace Sts2PerfCompatFix {
                     "提前載入戰鬥資源",
                     "Preload combat assets"),
                 Loc(bucket,
-                    "在开局和过场预载卡图、标题字体和共用演出资源，单人局内复用部分小型战斗纹理，减少战斗中第一次显示时的停顿。可能延长开局等待并占用更多内存。重启游戏后生效。",
-                    "在開局和轉場預載卡圖、標題字型和共用演出資源，單人局內重複使用部分小型戰鬥紋理，減少戰鬥中首次顯示時的停頓。可能延長開局等待並占用更多記憶體。重新啟動遊戲後生效。",
-                    "Preloads supported card art, title fonts and shared effects. Reuses small combat textures in single player. Starting a run can take longer and use more memory. (Restart required)"));
+                    "提前加载卡图、字体和演出资源。单人游戏还会参考模组作者的提示和本机实战记录，在下次开局时准备常用贴图。可能增加开局时间和内存占用。重启游戏后生效。",
+                    "預先載入卡圖、字型和演出資源。單人遊戲也會參考模組作者的提示與本機實戰紀錄，在下次開局時準備常用貼圖。可能增加開局時間和記憶體用量。重新啟動遊戲後生效。",
+                    "Preloads card art, fonts and effects. In single player, mod hints and local combat history help prepare common textures at the next run start. May increase loading time and memory use. Restart required."));
 
             AddOption(entries, pfx, "EnableCombatHookCapacity",
                 Loc(bucket,
@@ -1353,9 +1368,9 @@ namespace Sts2PerfCompatFix {
                     "啟用故障排查日誌",
                     "Enable Troubleshooting Logs"),
                 Loc(bucket,
-                    "仅在排查问题时开启；会生成本模组诊断日志，普通游玩建议关闭。（修改后需重启游戏生效）",
-                    "僅在排查問題時開啟；會產生本模組診斷日誌，一般遊玩建議關閉。（修改後需重啟遊戲生效）",
-                    "Generates this mod's diagnostic logs for troubleshooting. Keep disabled for normal play. (Restart required)"));
+                    "仅排查问题时开启。支持 ModStorage 时，诊断日志保存在本账号的模组数据目录 data/logs 下。重启游戏后生效。",
+                    "僅排查問題時開啟。支援 ModStorage 時，診斷日誌會儲存在此帳號模組資料夾的 data/logs 下。重新啟動遊戲後生效。",
+                    "Enable only for troubleshooting. On builds with ModStorage, find logs in this account’s mod data/logs folder. Restart required."));
 
             AddOption(entries, pfx, "EnableDetailedHitchTrace",
                 Loc(bucket,

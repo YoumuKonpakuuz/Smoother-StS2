@@ -5,7 +5,7 @@ using System.Text;
 
 namespace Sts2PerfCompatFix {
     internal static partial class CompatConfig {
-        public const string ModVersion = "1.0.0";
+        public const string ModVersion = "1.1.0";
         public const string BatchTag = "release";
         public const bool HotReloadSupported = false;
 
@@ -320,7 +320,10 @@ namespace Sts2PerfCompatFix {
                 string dir = Path.GetDirectoryName(assemblyLocation);
                 if (string.IsNullOrEmpty(dir)) return;
                 string cfgPath = Path.Combine(dir, "Sts2PerfCompatFix.cfg");
-                if (!File.Exists(cfgPath)) {
+                string[] lines = ModFiles.Current == null
+                    ? (File.Exists(cfgPath) ? File.ReadAllLines(cfgPath) : null)
+                    : ModFiles.Current.OverrideLines();
+                if (lines == null) {
                     if (updateMissingTag) {
                         ConfigFilePath = cfgPath;
                         ConfigSourceTag = "StaticDefaults(NoCfgFile)";
@@ -328,7 +331,6 @@ namespace Sts2PerfCompatFix {
                     return;
                 }
                 ConfigFilePath = cfgPath;
-                string[] lines = File.ReadAllLines(cfgPath);
                 int applied;
                 int ignored;
                 ApplyConfigLines(lines, out applied, out ignored);

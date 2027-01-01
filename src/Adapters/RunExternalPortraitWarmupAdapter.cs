@@ -53,13 +53,45 @@ namespace Sts2PerfCompatFix {
                 IlGuardHelper.MatchesBody(helper, "F454ADF20950B74278B979000E0CDA17EF5B8630047C00F64A35F3807FE9D5EA");
         }
 
-        // The claim checker skips every ById entry, before any texture helper runs.
-        // Match the postfix that decides ownership. A data-only mod rebuild may change the MVID.
+        // The preloader excludes *every* entry claimed by the dictionary. Only
+        // the path through ById.TryGetValue(card.Id.Entry ?? "", out face) and
+        // the miss exit matter. Texture selection and logging after a hit may change.
         internal static bool VerifyTarotPostfix(MethodInfo method) {
-            return method != null && method.IsStatic && !method.IsGenericMethod &&
-                method.DeclaringType != null && method.DeclaringType.FullName == "ClaudeFool.Tarot" &&
-                method.Name == "PortraitAfter" &&
-                IlGuardHelper.MatchesBody(method, "6AC6F0AA7C0ABC17DBBC6CDDE7F43966CB4B35FD6021878B8E3483639DB77576");
+            if (method==null || !method.IsStatic || method.IsGenericMethod || method.DeclaringType==null ||
+                method.DeclaringType.FullName!="ClaudeFool.Tarot" || method.Name!="PortraitAfter" ||
+                method.ReturnType!=typeof(void))return false;
+            try {
+                var args=method.GetParameters();
+                if (args.Length!=2 || args[0].ParameterType!=typeof(CardModel) ||
+                    args[1].ParameterType!=typeof(Texture2D).MakeByRefType())return false;
+                var body=method.GetMethodBody();
+                // A leave may run a finally. Never treat that as a direct return.
+                if(body==null || body.ExceptionHandlingClauses.Count!=1)return false;
+                var clause=body.ExceptionHandlingClauses[0];
+                if(clause.Flags!=ExceptionHandlingClauseOptions.Clause || clause.CatchType!=typeof(Exception))return false;
+                return TarotMissReturns(PatchProcessor.GetOriginalInstructions(method),method.DeclaringType);
+            } catch(Exception) { return false; }
+        }
+
+        private static int ExitTarget(List<CodeInstruction> code,int at) {
+            if(!(code[at].operand is System.Reflection.Emit.Label))return -1;
+            var label=(System.Reflection.Emit.Label)code[at].operand;
+            return code.FindIndex(at+1,delegate(CodeInstruction x) { return x.labels.Contains(label); });
+        }
+
+        internal static bool TarotMissReturns(List<CodeInstruction> code,Type owner) {
+            const int gate=20; // through the callvirt, including the exact field and key
+            const string lookup="B48A2FE1A9E730B89B51D2A9FE4FFEA45C30B25523592633B3D18CDD117052B6";
+            if(code.Count<=gate+2 || IlGuardHelper.ComputeCanonicalIlFingerprint(code.GetRange(0,gate),owner)!=lookup)
+                return false;
+            var branch=code[gate].opcode;
+            int miss;
+            if(branch==OpCodes.Brfalse || branch==OpCodes.Brfalse_S)miss=ExitTarget(code,gate);
+            else if(branch==OpCodes.Brtrue || branch==OpCodes.Brtrue_S)miss=gate+1;
+            else return false;
+            if(miss<0 || (code[miss].opcode!=OpCodes.Leave && code[miss].opcode!=OpCodes.Leave_S))return false;
+            int exit=ExitTarget(code,miss);
+            return exit>=0 && code[exit].opcode==OpCodes.Ret;
         }
 
         private static readonly string[] RitsuLibPortraitPathParams = new string[] {
@@ -179,8 +211,19 @@ namespace Sts2PerfCompatFix {
             out bool hasClaudeFoolPatch,
             out string failReason
         ) {
+            bool deckOnly;
+            return EvaluateRuntimeDescriptors(portraitPathPatches, portraitGetterPatches,
+                out hasCznCorePatch, out hasClaudeFoolPatch, out deckOnly, out failReason) && !deckOnly;
+        }
+
+        internal static bool EvaluateRuntimeDescriptors(
+            IReadOnlyList<PortraitPatchDescriptor> portraitPathPatches,
+            IReadOnlyList<PortraitPatchDescriptor> portraitGetterPatches,
+            out bool hasCznCorePatch, out bool hasClaudeFoolPatch, out bool deckOnly, out string failReason
+        ) {
             hasCznCorePatch = false;
             hasClaudeFoolPatch = false;
+            deckOnly = false;
             failReason = null;
 
             if (portraitPathPatches != null) {
@@ -198,7 +241,15 @@ namespace Sts2PerfCompatFix {
                     PortraitPatchDescriptor d = portraitGetterPatches[i];
                     bool isCzn;
                     bool isClaudeFool;
-                    if (!IsVerifiedPortraitGetterPatch(d, out isCzn, out isClaudeFool)) {
+                    bool knownOwner;
+                    if (!IsVerifiedPortraitGetterPatch(d, out isCzn, out isClaudeFool, out knownOwner)) {
+                        // We never call Portrait or supply its result. An independent
+                        // texture overlay can make a path unnecessary, not authoritative.
+                        // Still check every later hook and all existing claim owners.
+                        if (!knownOwner && IsTextureOverlay(d)) {
+                            deckOnly = true;
+                            continue;
+                        }
                         failReason = "UnknownPortraitGetterPatch:" + FormatDescriptor(d);
                         return false;
                     }
@@ -292,7 +343,23 @@ namespace Sts2PerfCompatFix {
             return false;
         }
 
-        private static bool IsVerifiedPortraitGetterPatch(PortraitPatchDescriptor d, out bool isCznCore, out bool isClaudeFool) {
+        private static bool IsTextureOverlay(PortraitPatchDescriptor d) {
+            if (string.IsNullOrEmpty(d.AssemblyName) || d.ParameterTypeFullNames == null ||
+                d.ParameterCount != d.ParameterTypeFullNames.Length || d.ParameterCount < 1 || d.ParameterCount > 3)
+                return false;
+            if (d.Kind != PortraitPatchKind.Prefix && d.Kind != PortraitPatchKind.Postfix) return false;
+            if (d.ReturnTypeFullName != "System.Void" &&
+                !(d.Kind == PortraitPatchKind.Prefix && d.ReturnTypeFullName == "System.Boolean")) return false;
+            bool result = false;
+            foreach (string type in d.ParameterTypeFullNames) {
+                if (type == "Godot.Texture2D&") result = true;
+                else if (type != "Godot.Texture2D" && type != typeof(CardModel).FullName) return false;
+            }
+            return result;
+        }
+
+        private static bool IsVerifiedPortraitGetterPatch(PortraitPatchDescriptor d, out bool isCznCore, out bool isClaudeFool, out bool knownOwner) {
+            knownOwner = true;
             isCznCore = false;
             isClaudeFool = false;
             if (string.Equals(d.AssemblyName, "Sts2PerfCompatFix", StringComparison.OrdinalIgnoreCase)) {
@@ -331,6 +398,7 @@ namespace Sts2PerfCompatFix {
                 }
                 return false;
             }
+            knownOwner = string.Equals(d.AssemblyName, "STS2-RitsuLib.Runtime", StringComparison.OrdinalIgnoreCase);
             return false;
         }
 
@@ -349,7 +417,8 @@ namespace Sts2PerfCompatFix {
             return true;
         }
 
-        public static bool AuditRuntimePortraitHooks(out Func<CardModel, bool> isClaimedByOther, out string failReason) {
+        public static bool AuditRuntimePortraitHooks(out Func<CardModel, bool> isClaimedByOther, out bool deckOnly, out string failReason) {
+            deckOnly = false;
             isClaimedByOther = null;
             failReason = null;
 
@@ -366,7 +435,7 @@ namespace Sts2PerfCompatFix {
 
             bool hasCznCore;
             bool hasClaudeFool;
-            if (!EvaluatePatchDescriptors(pathPatches, portPatches, out hasCznCore, out hasClaudeFool, out failReason)) {
+            if (!EvaluateRuntimeDescriptors(pathPatches, portPatches, out hasCznCore, out hasClaudeFool, out deckOnly, out failReason)) {
                 return false;
             }
 
@@ -463,6 +532,15 @@ namespace Sts2PerfCompatFix {
                         var test = il[++pc].opcode;
                         if (test != OpCodes.Cgt_Un && test != OpCodes.Ceq) return null;
                         value = test == OpCodes.Ceq ? yes : no;
+                        continue;
+                    }
+                    // Debug builds can encode !(__instance is T) as
+                    // isinst; ldnull; cgt.un; ldc.i4.0; ceq. Negate only a
+                    // known Boolean, never a reference or an unknown value.
+                    if (op == OpCodes.Ldc_I4_0 && (value == yes || value == no) &&
+                        pc + 1 < il.Count && il[pc + 1].opcode == OpCodes.Ceq) {
+                        pc++;
+                        value = value == yes ? no : yes;
                         continue;
                     }
                     if (op == OpCodes.Ldc_I4_1 && value == empty) { value = yes; continue; }
@@ -770,14 +848,15 @@ namespace Sts2PerfCompatFix {
 
             Func<CardModel, bool> isClaimedByOther;
             string guardFailReason;
-            if (!RunExternalPortraitGuard.AuditRuntimePortraitHooks(out isClaimedByOther, out guardFailReason)) {
+            bool deckOnly;
+            if (!RunExternalPortraitGuard.AuditRuntimePortraitHooks(out isClaimedByOther, out deckOnly, out guardFailReason)) {
                 _statusTag = "Skipped(" + (guardFailReason ?? "UnknownPatch") + ")";
                 GD.PushWarning("[Sts2PerfCompatFix] RunExternalPortraitWarmup skipped on launch: " + _statusTag);
                 return;
             }
 
             WarmupActivityGate.TrackRunPortraitActivities = true;
-            _statusTag = "Active(" + _packsTag + ")";
+            _statusTag = (deckOnly ? "Limited(DeckPaths:" : "Active(") + _packsTag + ")";
 
             IReadOnlyList<Player> players = null;
             try { players = state.Players; } catch {}
@@ -785,6 +864,9 @@ namespace Sts2PerfCompatFix {
 
             bool isMultiplayer = players.Count > 1;
 
+            // With unverified final textures, restrict speculative reads to at
+            // most eight distinct, verified image paths across the entire party.
+            int remaining = 8;
             // Priority 1: Players' current decks first so opening hand & early draw piles warm first.
             for (int p = 0; p < players.Count; p++) {
                 Player player = players[p];
@@ -793,11 +875,14 @@ namespace Sts2PerfCompatFix {
                     if (player.Deck != null && player.Deck.Cards != null) {
                         IReadOnlyList<CardModel> deckCards = player.Deck.Cards;
                         for (int i = 0; i < deckCards.Count; i++) {
-                            TryEnqueueIfVerifiedExternalPortrait(deckCards[i], prefixes, isClaimedByOther, coordinator, true);
+                            if (TryEnqueueIfVerifiedExternalPortrait(deckCards[i], prefixes, isClaimedByOther, coordinator, true)
+                                && deckOnly && --remaining == 0) return;
                         }
                     }
                 } catch {}
             }
+
+            if (deckOnly) return;
 
             // Priority 2: Character card pools (covers rewards, shops, discovery, and generated cards).
             for (int p = 0; p < players.Count; p++) {
@@ -827,36 +912,36 @@ namespace Sts2PerfCompatFix {
             } catch {}
         }
 
-        private static void TryEnqueueIfVerifiedExternalPortrait(
+        private static bool TryEnqueueIfVerifiedExternalPortrait(
             CardModel card,
             IReadOnlyList<string> verifiedPrefixes,
             Func<CardModel, bool> isClaimedByOther,
             SharedVisualPreloadCoordinator coordinator,
             bool highPriority
         ) {
-            if (card == null) return;
+            if (card == null) return false;
             if (!RunExternalPortraitGuard.IsVanillaCardModelType(card)) {
                 _skippedNonVerifiedCount++;
-                return;
+                return false;
             }
             try {
                 if (isClaimedByOther != null && isClaimedByOther(card)) {
                     _skippedClaimedByOtherCount++;
-                    return;
+                    return false;
                 }
             } catch {
                 // Fail-closed per candidate on unexpected external mod error.
                 _skippedClaimedByOtherCount++;
-                return;
+                return false;
             }
 
             string path = null;
             try { path = card.PortraitPath; } catch {}
-            if (!RunExternalPortraitGuard.IsAllowedPathPrefix(path, verifiedPrefixes)) {
+            if (!RunExternalPortraitGuard.IsAllowedPathPrefix(path, verifiedPrefixes) || !TextureSheet.Allowed(path)) {
                 _skippedNonVerifiedCount++;
-                return;
+                return false;
             }
-            coordinator.EnqueueCandidate(path, PreloadRetentionScope.RunExternalPortrait, highPriority);
+            return coordinator.EnqueueCandidate(path, PreloadRetentionScope.RunExternalPortrait, highPriority);
         }
 
         public static RunExternalPortraitStats GetStatsSnapshot() {

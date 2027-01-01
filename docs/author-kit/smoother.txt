@@ -1,0 +1,8 @@
+# Smoother StS2 · UTF-8
+# 默认匹配本模组定义的角色。皮肤或独立资源包请把角色 ID 写在第一行有效内容，如 @SILENT。
+# 每行一个已打入自己主 PCK 的图片路径。建议先填 1～3 张战斗中会用到的小图。
+# 示例均已注释。请用真实路径替换，删除要启用的行前面的 # 和空格。
+# @SILENT
+# res://MyMod/art/hit.png
+# res://MyMod/icons/energy.png
+# 如果资源目录与模组 id 一致，也可写 icons/energy.png。不要重复填写。

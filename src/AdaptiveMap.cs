@@ -33,6 +33,32 @@ namespace Sts2PerfCompatFix {
             return !m.Assembly.IsDynamic && !m.Assembly.IsCollectible && modules.TryGetValue(m.ModuleVersionId,out value) && value==m;
         }
 
+        // Before issuing a job, reject absent or ambiguous modules throughout a
+        // closed signature. This does not resolve types or call mod code.
+        internal bool ModulesPresent(string key) {
+            if (string.IsNullOrEmpty(key) || key.Length>KeyLimit) return false;
+            int at=0;
+            do {
+                Guid id;
+                Module module;
+                if (at+40>key.Length || key[at+32]!=':' ||
+                    !Guid.TryParseExact(key.AsSpan(at,32),"N".AsSpan(),out id) ||
+                    !modules.TryGetValue(id,out module) || module==null) return false;
+                at+=40;
+                while (at<key.Length && key[at]!='[' && key[at]!=',') at++;
+                at++;
+            } while (at<key.Length);
+            return true;
+        }
+
+        internal string[] ForSession(string[] history) {
+            var usable=new List<string>(history.Length);
+            var unique=new HashSet<string>(StringComparer.Ordinal);
+            foreach (var key in history)
+                if (ModulesPresent(key) && unique.Add(key)) usable.Add(key);
+            return usable.ToArray();
+        }
+
         private static bool Eligible(MethodBase m) {
             if(m==null || m.DeclaringType==null || m.IsAbstract || m.ContainsGenericParameters ||
                 m.IsStatic && m is ConstructorInfo || m.IsGenericMethodDefinition ||
@@ -101,7 +127,7 @@ namespace Sts2PerfCompatFix {
             Guid id;
             Module mod;
             if(depth>MaxDepth || --c.Left<0 || c.At+40>c.Text.Length ||
-                !Guid.TryParseExact(c.Text.Substring(c.At,32),"N",out id) || !modules.TryGetValue(id,out mod) || mod==null)return null;
+                !Guid.TryParseExact(c.Text.AsSpan(c.At,32),"N".AsSpan(),out id) || !modules.TryGetValue(id,out mod) || mod==null)return null;
             c.At+=32;
             if(!c.Take(':'))return null;
             int row=c.Token(2);

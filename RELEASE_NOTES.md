@@ -1,25 +1,27 @@
-# Smoother StS2 1.0.0
+# Smoother StS2 v1.1.0
 
-## 中文
+## 简体中文
 
-从公开版 beta.8 升级时保留已有设置。请使用 Windows x64 和 BaseLib 3.4.8 或更新版本。本次实测环境为 Steam 测试分支 `public-beta` v0.115.0、BaseLib 3.4.10。1.0.0 是本模组的正式版号，游戏正式分支和联机表现未在本轮验证。
+**升级后保留现有设置，无需重新配置。** 游戏启动后，Smoother 会根据实际启用的模组和近期战斗记录准备常用资源。首次遇到新内容时仍可能出现卡顿。
 
-- **自适应多核预热**结合常用代码与近期战斗用过的方法。游戏启动完成后自动开始，加载繁忙时限制并发，进战暂停分配新任务，战斗外可继续。无需在菜单等待。首次游玩仍可能遇到编译和资源加载卡顿。
-- **战斗资源复用**在单人战斗中有限复用纹理，减少重复加载。战斗事件监听器收集也减少了临时分配。
-- **模组兼容**改进了外部卡图预热与 RitsuLib 共存时的判定，调整了 SpirePoker 的卡图与特效预热队列，并补充了 GensokyoSpire 融合牌支持。
-- **设置**将「一键推荐」放到 BaseLib 设置页顶部，开启全部常规优化，保留两项可选功能和诊断设置。修改后请重启。独占全屏默认关闭，切换窗口或录屏异常时请保持关闭。
-- **排查**可在 `godot.log` 中搜索 `CodeWarmup` 查看编译摘要。学习记录只保存在本机，更新后不匹配的方法会被跳过。
+- 自适应多核预热会参考当前已注册的战斗补丁。单人模式下，「提前加载战斗资源」可以学习近期用到的部分贴图和字体字形，并减少重复加载。
+- 改进外部卡图预热与古明地恋、观者等模组混用时的兼容性。遇到额外的选图逻辑时，只预热当前牌组中来源明确的少量图片。外部卡图预热仍默认关闭。
+- 适配万象辉星 0.6.0 按玩家管理特效控制器的方式，保留对 0.5.4 的支持。其他模组接管开局加载时，后续房间仍可在条件允许时使用后台垃圾回收。
+- 模组作者可以使用 [可选资源提示](docs/ResourceHints.md) 和 [离线工具](docs/author-kit/README.md)。不接入也能使用自动优化。玩家无需安装作者工具。
 
-手动安装请下载 `Smoother-StS2_v1.0.0_Release.zip`，将 `Sts2PerfCompatFix` 整个目录放入游戏 `mods`。避免与工坊副本同时启用。
+Windows x64，需要 BaseLib 3.4.8 或更新版本。测试环境为 Steam 测试分支 `public-beta` v0.115.0 和 BaseLib 3.4.10。未验证游戏正式分支及联机表现。实际效果取决于硬件、角色和模组组合。
+
+工坊用户等 Steam 更新完成后重启游戏。手动安装请下载 `Smoother-StS2_v1.1.0_Release.zip`，将其中的整个 `Sts2PerfCompatFix` 文件夹放进游戏的 `mods` 目录。同一时间只启用一个副本。
 
 ## English
 
-Upgrades from beta.8 keep existing settings. Requires Windows x64 and BaseLib 3.4.8 or newer. Tested with BaseLib 3.4.10 on Steam `public-beta` v0.115.0. Version 1.0.0 refers to the mod. The game's stable branch and multiplayer were outside this test pass.
+**Upgrading preserves your settings.** Smoother uses your active mods and recent battles to prepare commonly used resources. New content may still cause a hitch the first time it appears.
 
-- **Adaptive multicore warmup** combines common methods with methods used in recent battles. It starts automatically after game startup, limits concurrency during loading and pauses new work in combat. It can resume between fights. No menu wait is required. First encounters may still incur compilation or loading costs.
-- **Combat resources** use a bounded texture cache in single-player battles. Gathering combat event listeners also requires fewer temporary allocations.
-- **Compatibility** improves external portrait warmup alongside RitsuLib, separates SpirePoker portrait and effect scheduling, and adds support for GensokyoSpire fused cards.
-- **Settings** put the recommended preset at the top of the BaseLib page. It enables regular optimizations and preserves both optional features and diagnostics. Restart after applying it. Exclusive fullscreen defaults to off. Keep it off if it interferes with app switching or recording.
-- **Troubleshooting** now includes a `CodeWarmup` summary in `godot.log`. Method history stays local. Entries that no longer match after updates are skipped.
+- Adaptive multicore warmup now considers registered combat patches. In solo play, **Preload combat assets** can learn which textures and font glyphs you have used and reduce repeat loading.
+- Improved compatibility with portrait mods, including Koishi and the Watcher. When another mod controls artwork selection, warmup can be limited to a few verified images from the current deck. External portrait warmup remains off by default.
+- Updated support for the per-player effect controllers in RegentFX 0.6.0 while retaining support for 0.5.4. When another mod handles run startup, later rooms can still request background garbage collection where appropriate.
+- Mod authors can optionally use [resource hints](docs/ResourceHints.md) and the [offline toolkit](docs/author-kit/README.md). Automatic optimizations also work without integration. Players do not need the toolkit.
 
-For manual installation, download `Smoother-StS2_v1.0.0_Release.zip` and copy the entire `Sts2PerfCompatFix` directory into `mods`. Enable only one copy at a time.
+Requires Windows x64 and BaseLib 3.4.8 or later. Tested with BaseLib 3.4.10 on Steam `public-beta` v0.115.0. The stable game branch and multiplayer were not tested in this release. Results vary with hardware, characters and mods.
+
+Workshop users can restart the game after Steam finishes updating. For manual installation, download `Smoother-StS2_v1.1.0_Release.zip` and put the entire `Sts2PerfCompatFix` folder under the game's `mods` directory. Enable only one copy at a time.

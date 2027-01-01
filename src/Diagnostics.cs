@@ -159,20 +159,31 @@ namespace Sts2PerfCompatFix {
         public static void InitSessionWriter() {
             if (_writer != null || !CompatConfig.EnableBasicDiagnostics) return;
             try {
-                string logDir = Path.Combine(OS.GetUserDataDir(), "logs");
-                if (!Directory.Exists(logDir)) Directory.CreateDirectory(logDir);
-                RotateOldSessionLogs(logDir, 8);
-
                 int pid = 0;
                 try { pid = Process.GetCurrentProcess().Id; } catch {}
                 string fileName = "hitch_diag_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_pid" + pid + ".log";
-                string fullPath = Path.Combine(logDir, fileName);
+                var files = ModFiles.Current;
+                Func<ILogLineSink> sink = null;
+                string fullPath;
+                if (files != null && files.CanLog) {
+                    string name = "logs/" + fileName;
+                    fullPath = "ModStorage/" + PerfModConfig.ModConfigId + "/data/" + name;
+                    sink = delegate { return files.OpenLog(name); };
+                } else if (!ModFiles.HasGameApi) {
+                    string logDir = Path.Combine(OS.GetUserDataDir(), "logs");
+                    if (!Directory.Exists(logDir)) Directory.CreateDirectory(logDir);
+                    RotateOldSessionLogs(logDir, 8);
+                    fullPath = Path.Combine(logDir, fileName);
+                } else {
+                    GD.PushWarning("[Sts2PerfCompatFix] ModStorage unavailable. Diagnostics log disabled.");
+                    return;
+                }
 
                 string backend = DetectRenderBackendSafe();
                 string effective = CompatConfig.BuildEffectiveSummary(backend);
                 string modBin = GetModBinaryIdentity();
                 string header = "=== Sts2PerfCompatFix " + CompatConfig.ModVersion + " started " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " | " + modBin + " | " + effective + " ===";
-                _writer = new BoundedAsyncLogWriter(fullPath, 1024, header, OnWriterWarning);
+                _writer = new BoundedAsyncLogWriter(fullPath, 1024, header, OnWriterWarning, sink);
                 GD.Print("[Sts2PerfCompatFix] Diagnostics log: " + fullPath);
                 GD.Print("[Sts2PerfCompatFix] Effective config: " + effective);
                 // Detailed hitch reports also cover loading and post-combat saves.
@@ -288,7 +299,7 @@ namespace Sts2PerfCompatFix {
         }
 
         public static void AttachFrameMonitor(Action onEachFrameDrain) {
-            if (_frameHookAttached) return;
+            if (_frameHookAttached || _shutDown) return;
             SceneTree tree = Engine.GetMainLoop() as SceneTree;
             if (tree == null) {
                 Callable.From(new Action(delegate { AttachFrameMonitor(onEachFrameDrain); })).CallDeferred();
@@ -306,25 +317,45 @@ namespace Sts2PerfCompatFix {
             _lastGc1 = GC.CollectionCount(1);
             _lastGc2 = GC.CollectionCount(2);
 
-            tree.ProcessFrame += delegate {
-                OnProcessFrame(onEachFrameDrain);
-            };
-            if (tree.Root != null) {
-                tree.Root.TreeExiting += delegate {
-                    DetachModDrawActions();
-                    ClaudeFoolAdapter.OnRootExiting();
-                    Shutdown("RootTreeExiting");
+            // A managed callback can outlive the scene tree in the common
+            // signal proxy. Unsubscribe our own delegates while the source and
+            // root are still live, on the scene thread. ProcessExit may run
+            // after the engine is gone and must never attempt this cleanup.
+            Action frame = delegate { OnProcessFrame(onEachFrameDrain); };
+            tree.ProcessFrame += frame;
+            Window root = tree.Root;
+            if (root != null) {
+                Action exit = null;
+                exit = delegate {
+                    _frameHookAttached = false;
+                    try {
+                        if (GodotObject.IsInstanceValid(tree)) tree.ProcessFrame -= frame;
+                    } catch (Exception e) { EnqueueNote("Frame monitor detach skipped " + e.GetType().Name); }
+                    try {
+                        if (GodotObject.IsInstanceValid(root)) root.TreeExiting -= exit;
+                    } catch (Exception e) { EnqueueNote("Root exit detach skipped " + e.GetType().Name); }
+                    try {
+                        DetachModDrawActions();
+                        ClaudeFoolAdapter.OnRootExiting();
+                    } finally {
+                        Shutdown("RootTreeExiting");
+                    }
                 };
+                root.TreeExiting += exit;
             }
-            AppDomain.CurrentDomain.ProcessExit += delegate {
-                Shutdown("ProcessExit");
-            };
+            AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
             GD.Print("[Sts2PerfCompatFix] Frame clock & monitor attached to SceneTree.ProcessFrame (diag=" + CompatConfig.EnableBasicDiagnostics + ").");
+        }
+
+        private static void OnProcessExit(object sender, EventArgs args) {
+            Shutdown("ProcessExit");
         }
 
         public static void Shutdown(string reason) {
             if (_shutDown) return;
             _shutDown = true;
+            AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+            ModEntry.DetachAssemblyHook();
             CombatCodeWarmup.Shutdown();
             AdaptiveCapture.Stop();
             if (Thread.CurrentThread.ManagedThreadId == MainThreadId) {
@@ -394,6 +425,7 @@ namespace Sts2PerfCompatFix {
             double sinceInitMs = (callbackStart - InitTicks) * TicksToMs;
             CombatCodeWarmup.Pump(sinceInitMs);
             AdaptiveCapture.Pump(sinceInitMs);
+            CacheDiscovery.Tick(callbackStart);
 
             if (!CompatConfig.EnableBasicDiagnostics) {
                 if (onEachFrameDrain != null) {

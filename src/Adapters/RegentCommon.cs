@@ -143,90 +143,25 @@ namespace Sts2PerfCompatFix {
         }
 
         public static Func<object, object> BuildFieldGetter(Type ownerType, FieldInfo field) {
-            if (ownerType == null || field == null) return null;
-            try {
-                DynamicMethod dm = new DynamicMethod(
-                    "RegentFldGet_" + ownerType.Name + "_" + field.Name,
-                    typeof(object),
-                    new Type[] { typeof(object) },
-                    typeof(RegentCommon).Module,
-                    true
-                );
-                ILGenerator il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, ownerType);
-                il.Emit(OpCodes.Ldfld, field);
-                if (field.FieldType.IsValueType) il.Emit(OpCodes.Box, field.FieldType);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, object>)dm.CreateDelegate(typeof(Func<object, object>));
-            } catch {
-                return null;
-            }
+            if (ownerType == null || field == null || field.IsStatic ||
+                field.DeclaringType == null || !field.DeclaringType.IsAssignableFrom(ownerType)) return null;
+            return field.GetValue;
         }
 
         public static Func<object, object> BuildRefPropertyGetter(Type ownerType, PropertyInfo prop) {
             MethodInfo getter = prop != null ? prop.GetGetMethod(true) : null;
-            if (ownerType == null || getter == null || prop.PropertyType.IsValueType) return null;
-            try {
-                DynamicMethod dm = new DynamicMethod(
-                    "RegentRefGet_" + ownerType.Name + "_" + prop.Name,
-                    typeof(object),
-                    new Type[] { typeof(object) },
-                    typeof(RegentCommon).Module,
-                    true
-                );
-                ILGenerator il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, ownerType);
-                il.Emit(getter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getter);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, object>)dm.CreateDelegate(typeof(Func<object, object>));
-            } catch {
-                return null;
-            }
+            if (getter == null || getter.IsStatic) return null;
+            return BoundCalls.Bind<Func<object,object>>("Reference", new[] { ownerType, prop.PropertyType }, getter);
         }
 
         public static Func<object, int> BuildIntPropertyGetter(Type ownerType, PropertyInfo prop) {
             MethodInfo getter = prop != null ? prop.GetGetMethod(true) : null;
-            if (ownerType == null || getter == null || prop.PropertyType != typeof(int)) return null;
-            try {
-                DynamicMethod dm = new DynamicMethod(
-                    "RegentIntGet_" + ownerType.Name + "_" + prop.Name,
-                    typeof(int),
-                    new Type[] { typeof(object) },
-                    typeof(RegentCommon).Module,
-                    true
-                );
-                ILGenerator il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, ownerType);
-                il.Emit(getter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getter);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, int>)dm.CreateDelegate(typeof(Func<object, int>));
-            } catch {
-                return null;
-            }
+            if (getter == null || getter.IsStatic || prop.PropertyType != typeof(int)) return null;
+            return BoundCalls.Bind<Func<object,int>>("Integer", new[] { ownerType }, getter);
         }
 
         public static Action<object> BuildSingleObjectArgAction(MethodInfo target, Type argType) {
-            if (target == null || argType == null) return null;
-            try {
-                DynamicMethod dm = new DynamicMethod(
-                    "RegentAct1_" + target.Name,
-                    typeof(void),
-                    new Type[] { typeof(object) },
-                    typeof(RegentCommon).Module,
-                    true
-                );
-                ILGenerator il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, argType);
-                il.Emit(target.IsVirtual && !target.IsStatic ? OpCodes.Callvirt : OpCodes.Call, target);
-                il.Emit(OpCodes.Ret);
-                return (Action<object>)dm.CreateDelegate(typeof(Action<object>));
-            } catch {
-                return null;
-            }
+            return BoundCalls.Bind<Action<object>>("Apply", new[] { argType }, target);
         }
 
         public static void EmitInfo(string msg) {

@@ -16,7 +16,11 @@ An unofficial performance and compatibility mod for Slay the Spire 2 on Windows 
 
 游戏启动完成后自动使用 1～3 条低优先级后台线程，结合常用方法和本机近期战斗记录提前编译代码。无需额外开关，也无需在主菜单等待。快速进战时可能只完成一部分，战斗期间暂停分配新任务，离开战斗后可继续。
 
-首次运行尚无历史记录。方法标识等元数据保存在本机 `user://smoother-jit-v1.cache`，不包含游戏存档或编译后的代码。游戏或模组更新后，无法匹配的记录会跳过。
+1.1.0 会参考当前实际注册的战斗补丁。单人模式的「提前加载战斗资源」也会学习部分贴图和字体字形。首次遇到新内容仍可能卡顿。游戏或模组更新后，无法匹配的记录会跳过。
+
+学习记录保存在本机，优先使用当前账号的游戏模组数据目录。方法记录文件为 `smoother-jit-v1.cache`，资源记录文件为 `resource-usage-v1.json`。不需要手动复制缓存或重置设置。
+
+大多数模组无需接入。需要补充资源信息的作者可查看[接入说明](docs/ResourceHints.md)与[离线工具](docs/author-kit/README.md)。
 
 ### 设置
 
@@ -35,7 +39,11 @@ Windows x64. Tested on the Steam `public-beta` branch, v0.115.0. Requires BaseLi
 
 After startup, one to three low-priority background threads prepare common methods and methods used in your recent battles. You can start playing immediately. Entering combat early may leave some work unfinished. Scheduling pauses during combat and can resume between fights.
 
-The first launch starts without history. The local file `user://smoother-jit-v1.cache` holds method metadata and excludes saves and compiled code. Records that no longer match after a game or mod update are skipped.
+Version 1.1.0 also considers registered combat patches. In solo play, **Preload combat assets** can learn recurring textures and font glyphs. New content may still hitch on first use. Records that no longer match after updates are skipped.
+
+Learning data stays on your computer. Smoother prefers the current account’s mod data directory for `smoother-jit-v1.cache` and `resource-usage-v1.json`. No manual migration or reset is needed.
+
+Most mods need no integration. Authors can optionally provide [resource hints](docs/ResourceHints.md) or use the [offline toolkit](docs/author-kit/README.md).
 
 ### Settings
 
@@ -64,13 +72,13 @@ Strict Workshop checks require the relevant mods to be installed locally. Passin
 
 ## 发行文件 / Release files
 
-1.0.0 · Windows x64 · SHA-256
+1.1.0 · Windows x64 · SHA-256
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| Sts2PerfCompatFix.dll | 810496 | 41CE00209E31E50E886E6E04B695538B1DB05E9FF27D5C6CD948831E808B8933 |
+| Sts2PerfCompatFix.dll | 904192 | 3D63B41D4BF1A91F400B930127164EB78C5056EA081E14E76F6B29DB44C829A1 |
 | Sts2CrashCapture.exe | 1013760 | F1E218AA3E7EEC82DCE59F9041927F798B49691DC28D8D972E007CD2CE30B80D |
-| Sts2PerfCompatFix.json | 514 | 14C1566E0D4110705CBE21415457E9F99AC76ED5FA51F82E00A0C460488A66B7 |
+| Sts2PerfCompatFix.json | 514 | FEC715BBA292AC359FBE207BA6139540D320FA5622011DA2235E9C22BD13539F |
 | Sts2SpinePtrcallPoc.dll | 45568 | 8FA418786401AF4846FF5733BBF2DB3F23E078320DDEA8563B93CFBBA261122B |
 | Sts2SpinePtrcallPoc.gdextension | 197 | 303C7D3909E1885D5AD620FD872BD3EA4AAFB74CB14D5D0F2E51D36A3C44635F |
 

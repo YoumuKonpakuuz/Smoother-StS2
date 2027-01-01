@@ -471,7 +471,7 @@ namespace Sts2PerfCompatFix.Tests {
         protected override Assembly Load(AssemblyName assemblyName) { return null; }
     }
 
-    public static class Program {
+    public static partial class Program {
         private static int _passed;
         private static int _failed;
         private static int _skipped;
@@ -536,6 +536,14 @@ namespace Sts2PerfCompatFix.Tests {
             }
 
             Console.WriteLine("=== Sts2PerfCompatFix " + CompatConfig.ModVersion + " Verification (.NET 9 Test Suite) ===");
+            RunInteropTests();
+            RunNextTests();
+            RunLifetimeTests();
+            RunOwnerTests();
+            RunDiscoveryTests();
+            RunImpactChecks();
+            RunGlyphChecks();
+            RunCombatPatchChecks();
             RunTest("CombatTextures_Bounds", TestTextureBounds);
             RunTest("RunAssets_PackBoundaries", TestRunAssetPaths);
             RunTest("RenderExit_StaticModOnly", TestModDrawExit);
@@ -851,6 +859,35 @@ namespace Sts2PerfCompatFix.Tests {
                     MethodInfo replacement = typeof(ModLookupAdapter).GetMethod(merchant ? "Resolve" : "GetOptionsKey");
                     int changed = patched.FindAll(x => x.Calls(replacement)).Count;
                     Assert(changed == (merchant ? 1 : 3), spec[2] + " replacements=" + changed);
+                    if(merchant) {
+                        // Run Harmony's actual transpiler pipeline on the Workshop build.
+                        // Do not invoke its Discover method or any provider.
+                        var h=new Harmony("smoother.tests.active-merchant");
+                        var rewrite=typeof(ModLookupAdapter).GetMethod("Rewrite",BindingFlags.Static|BindingFlags.NonPublic);
+                        try {
+                            h.Patch(method,transpiler:new HarmonyMethod(rewrite));
+                            var emitted=PatchProcessor.GetCurrentInstructions(method);
+                            Assert(emitted.FindAll(x=>x.Calls(replacement)).Count==1,"Installed Merchant loader lookup");
+                        } finally {
+                            h.Unpatch(method,rewrite);
+                        }
+                        int site=ModLookupAdapter.LoaderSite(il);
+                        Assert(site>0 && patched[site].Calls(replacement),"Only the loader probe may be cached");
+                        for(int i=0;i<patched.Count;i++)if(i!=site)
+                            Assert(object.ReferenceEquals(patched[i],il[i]),"Preserve service and version lookups verbatim");
+                        var copy=HarmonyLib.PatchProcessor.GetOriginalInstructions(method);
+                        copy[site-1].operand="Unknown.Loader";
+                        Assert(ModLookupAdapter.LoaderSite(copy)<0,"No arbitrary string lookup");
+                        copy=HarmonyLib.PatchProcessor.GetOriginalInstructions(method);
+                        copy[site].opcode=OpCodes.Call;
+                        Assert(ModLookupAdapter.LoaderSite(copy)<0,"Preserve non-virtual lookups");
+                        copy=HarmonyLib.PatchProcessor.GetOriginalInstructions(method);
+                        copy.InsertRange(site+1,new[]{il[site-1],il[site]});
+                        Assert(ModLookupAdapter.LoaderSite(copy)<0,"Ambiguous repeated lookup");
+                        copy=HarmonyLib.PatchProcessor.GetOriginalInstructions(method);
+                        copy[site].labels.Add(default(System.Reflection.Emit.Label));
+                        Assert(ModLookupAdapter.LoaderSite(copy)<0,"Do not replace a branch target");
+                    }
                     il.Insert(0, new CodeInstruction(OpCodes.Nop));
                     var other = new List<CodeInstruction>(ModLookupAdapter.Rewrite(il, method));
                     Assert(!other.Exists(x => x.Calls(replacement)), "Preserve an external rewrite");
@@ -1449,6 +1486,21 @@ namespace Sts2PerfCompatFix.Tests {
             Assert(!Diagnostics.IsModDrawAction(single, 0, loaded), "Non-mod assembly");
         }
 
+        private static LegacyTrackInput.InputPatch _inputPatch;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void InputDispatcher(InputOwnerSample owner, Godot.InputEvent evt) {
+            owner.Send(evt);
+        }
+
+        private static IEnumerable<CodeInstruction> RedirectInputFixture(IEnumerable<CodeInstruction> code, ILGenerator generator) {
+            var target=typeof(InputOwnerSample).GetMethod("Send");
+            foreach (var c in code) {
+                if (!c.Calls(target)) { yield return c; continue; }
+                foreach (var item in _inputPatch.AtCall(generator,c)) yield return item;
+            }
+        }
+
         private static void TestLegacyTrackInput() {
             MethodInfo old = typeof(OldTrackSample).GetMethod("Earlier");
             MethodInfo current = typeof(OldTrackSample).GetMethod("Current");
@@ -1456,13 +1508,23 @@ namespace Sts2PerfCompatFix.Tests {
             var send = typeof(InputOwnerSample).GetMethod("Send");
             var rebound = LegacyTrackInput.Rebind(send, current, ids);
             Assert(rebound != null, "Discarded results on both branches should be replaceable");
-            var action = (Action<InputOwnerSample,Godot.InputEvent>)rebound.CreateDelegate(typeof(Action<InputOwnerSample,Godot.InputEvent>));
-            var instance = new InputOwnerSample();
-            action(instance, null);
-            Assert(instance.Track.Last == 6 && instance.Count == 1, "Release branch and side effects");
-            instance.Down = true;
-            action(instance, null);
-            Assert(instance.Track.Last == 4 && instance.Count == 2, "Press branch and side effects");
+            _inputPatch=rebound;
+            var h=new Harmony("sts2perf.tests.input."+Guid.NewGuid().ToString("N"));
+            const BindingFlags local=BindingFlags.Static|BindingFlags.NonPublic;
+            MethodInfo target=typeof(Program).GetMethod("InputDispatcher",local);
+            MethodInfo patch=typeof(Program).GetMethod("RedirectInputFixture",local);
+            try {
+                h.Patch(target,transpiler:new HarmonyMethod(patch));
+                var instance = new InputOwnerSample();
+                InputDispatcher(instance,null);
+                Assert(instance.Track.Last == 6 && instance.Count == 1, "Release branch and side effects");
+                instance.Down = true;
+                InputDispatcher(instance,null);
+                Assert(instance.Track.Last == 4 && instance.Count == 2, "Press branch and side effects");
+            } finally {
+                h.Unpatch(target,patch);
+                _inputPatch=null;
+            }
             Assert(LegacyTrackInput.Rebind(typeof(InputOwnerSample).GetMethod("UsesReturn"),current,ids) == null,
                 "A result used by the caller must not be removed");
             Assert(LegacyTrackInput.Rebind(send,current,new HashSet<int>()) == null,
@@ -2081,8 +2143,8 @@ namespace Sts2PerfCompatFix.Tests {
         }
 
         private static void TestB104CompatConfigOverrides() {
-            Assert(CompatConfig.ModVersion == "1.0.0" && CompatConfig.BatchTag == "release",
-                "Expected 1.0.0 (release) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
+            Assert(CompatConfig.ModVersion == "1.1.0" && CompatConfig.BatchTag == "release",
+                "Expected 1.1.0 (release) version identity, got " + CompatConfig.ModVersion + " (" + CompatConfig.BatchTag + ")");
 
             CompatConfig.ResetDefaults();
             Assert(CompatConfig.EnableSpirePokerFxWarmup && CompatConfig.EnableSpirePokerAdapter && CompatConfig.EnableQuickRestartAdapter,
@@ -4220,6 +4282,12 @@ namespace Sts2PerfCompatFix.Tests {
             public readonly List<string> LoadThreadedGetPaths = new List<string>();
             public readonly HashSet<object> ValidObjects = new HashSet<object>();
             public readonly HashSet<object> ExpectedVisualObjects = new HashSet<object>();
+            public int TrialCharge = 2048;
+            public int TrialChecks;
+            public int TrialTextureKiB(string path,object obj) {
+                TrialChecks++;
+                return TrialCharge;
+            }
             public readonly Dictionary<object, long> ObjectBytes = new Dictionary<object, long>();
             public readonly Dictionary<string, long> PerPathResourceBytes = new Dictionary<string, long>(StringComparer.Ordinal);
             public long DefaultResourceBytes = 4096L;
@@ -11536,8 +11604,9 @@ namespace Sts2PerfCompatFix.Tests {
                     MethodInfo mEnsure = patchType != null ? patchType.GetMethod("EnsureController", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static) : null;
                     MethodInfo mVfxGet = typeof(MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom).GetProperty("CombatVfxContainer").GetGetMethod();
                     MethodInfo mIsMe = typeof(MegaCrit.Sts2.Core.Context.LocalContext).GetMethod("IsMe", BindingFlags.Public | BindingFlags.Static, null, new Type[] { typeof(Player) }, null);
-                    MethodInfo mGetCtrl = entryType != null ? entryType.GetProperty("SupermassiveController", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static).GetGetMethod(true) : null;
-                    Assert(mEnsure != null && ctrlType != null && mVfxGet != null && mIsMe != null && mGetCtrl != null,
+                    PropertyInfo prop = entryType == null ? null : entryType.GetProperty("SupermassiveController", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    MethodInfo mGetCtrl = prop == null ? null : prop.GetGetMethod(true);
+                    Assert(mEnsure != null && ctrlType != null && mVfxGet != null && mIsMe != null && entryType != null,
                         "Resolved real RegentFX.dll SupermassivePatch.EnsureController and dependencies");
 
                     List<CodeInstruction> liveIl = PatchProcessor.GetOriginalInstructions(mEnsure);
@@ -11574,6 +11643,17 @@ namespace Sts2PerfCompatFix.Tests {
                         mVfxGet, mIsMe, mGetCtrl, mutPreRet, out badIdx, out reason),
                         "IL guard rejects modified pre-create branch/return sequence");
 
+                    if (mGetCtrl == null) {
+                        foreach (int delta in new int[] { -16, -15, -13, -10, -4, 3, 8, 9, 10, 11, 13 }) {
+                            var corrupt = new List<CodeInstruction>(liveIl);
+                            corrupt[createIdx + delta] = new CodeInstruction(OpCodes.Nop);
+                            Assert(!RegentFxAdapter.VerifyEnsureControllerIl(
+                                mEnsure, typeof(MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom), typeof(Player), typeof(MegaCrit.Sts2.Core.Nodes.Combat.NCreature), ctrlType,
+                                mVfxGet, mIsMe, null, corrupt, out badIdx, out reason),
+                                "Reject damaged player cache at offset " + delta);
+                        }
+                    }
+
                     // Real TryInstall on live RegentFX.dll
                     RegentFxAdapter.ResetForTests();
                     Harmony hLiveFx = new Harmony("Sts2PerfCompatFix.Test.LiveRegentFx");
@@ -11583,6 +11663,13 @@ namespace Sts2PerfCompatFix.Tests {
                         RegentFxDemandGateStats stLive = RegentFxAdapter.GetStatsSnapshot();
                         Assert(okLive && stLive.Installed && stLive.StatusTag == "Active(Transpiled)" && stLive.TranspilerApplyCount == 1,
                             "Real RegentFX.dll installs RegentFxDemandGate cleanly: " + stLive.StatusTag + " / " + stLive.FailureReason);
+                        List<CodeInstruction> patched = PatchProcessor.GetCurrentInstructions(mEnsure);
+                        int gate = patched.FindIndex(delegate(CodeInstruction x) {
+                            MethodInfo mi = x.operand as MethodInfo;
+                            return mi != null && mi.DeclaringType == typeof(RegentFxAdapter) && mi.Name == "CanOmitSupermassiveController";
+                        });
+                        Assert(gate > 0 && (mGetCtrl == null ? IlGuardHelper.IsLdargIndex(patched[gate-1], 0)
+                            : IlGuardHelper.IsLdlocIndex(patched[gate-1], 1)), "Gate reads Player from a verified location");
                     } finally {
                         hLiveFx.UnpatchAll(hLiveFx.Id);
                         RegentFxAdapter.ResetForTests();

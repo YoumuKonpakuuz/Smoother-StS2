@@ -290,7 +290,11 @@ namespace Sts2PerfCompatFix {
         internal static long TimedRooms, TotalRoomTicks, BackgroundRequests;
 
         internal static bool CanUseBackground(long heap, long memoryLoad, long threshold,
-            bool server, System.Runtime.GCLatencyMode latency) {
+            bool server, System.Runtime.GCLatencyMode latency, bool roomOnly = false, long completedRooms = 0) {
+            // When another mod owns startup, preserve the engine's first ordinary
+            // room collection. Avoid shifting this pause onto the first input.
+            // TimedRooms counts only completed out-of-flow requests on the main thread.
+            if (roomOnly && completedRooms <= 0) return false;
             return !server && latency == System.Runtime.GCLatencyMode.Interactive &&
                 heap > 0 && heap < PreloadGcThrottlePolicy.DefaultHeapFallbackBytes &&
                 // Compare like-for-like readings from the last collection.
@@ -316,7 +320,8 @@ namespace Sts2PerfCompatFix {
             long start = Stopwatch.GetTimestamp();
             GCMemoryInfo info = GC.GetGCMemoryInfo();
             if (CanUseBackground(heap, info.MemoryLoadBytes, info.HighMemoryLoadThresholdBytes,
-                System.Runtime.GCSettings.IsServerGC, System.Runtime.GCSettings.LatencyMode)) {
+                System.Runtime.GCSettings.IsServerGC, System.Runtime.GCSettings.LatencyMode,
+                PreloadGcThrottleAdapter.RoomOnly, TimedRooms)) {
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, false, false);
                 BackgroundRequests++;
             } else {
@@ -353,6 +358,7 @@ namespace Sts2PerfCompatFix {
         private static string _statusTag = "NotInstalled";
         private static long _transpilerApplyCount;
 
+        internal static bool RoomOnly { get { return _targetRunMoveNext == null; } }
         private static MethodInfo _targetRunMoveNext;
         private static MethodInfo _targetActMoveNext;
         private static MethodInfo _targetRoomMoveNext;
@@ -396,15 +402,13 @@ namespace Sts2PerfCompatFix {
                 return;
             }
 
+            // A mod may own the launch task and call it again asynchronously.
+            // Never rewrite that chain. A verified room state machine can still
+            // schedule normal room GC, without skipping a single launch GC.
             string guardErr;
-            if (!VerifyNoConflictingPatches(
-                mLoadRunAssets,
-                mLoadActAssets,
-                mLoadRoomAssets,
-                runMoveNext,
-                actMoveNext,
-                roomMoveNext,
-                out guardErr)) {
+            bool roomOnly;
+            if (!SelectSites(mLoadRunAssets, mLoadActAssets, mLoadRoomAssets,
+                runMoveNext, actMoveNext, roomMoveNext, out roomOnly, out guardErr)) {
                 _statusTag = "Skipped(" + guardErr + ")";
                 registry.Record(adapterKey, "PreloadGcThrottle.ExternalGuard", HookInstallStatus.Unsupported, guardErr);
                 return;
@@ -418,16 +422,16 @@ namespace Sts2PerfCompatFix {
                 return;
             }
 
-            if (!VerifyExactlyOneGcCollectCall(runMoveNext, mGcCollect) ||
-                !VerifyExactlyOneGcCollectCall(actMoveNext, mGcCollect) ||
-                !VerifyExactlyOneGcCollectCall(roomMoveNext, mGcCollect)) {
+            if (!VerifyExactlyOneGcCollectCall(roomMoveNext, mGcCollect) ||
+                (!roomOnly && (!VerifyExactlyOneGcCollectCall(runMoveNext, mGcCollect) ||
+                               !VerifyExactlyOneGcCollectCall(actMoveNext, mGcCollect)))) {
                 _statusTag = "Skipped(UnexpectedGcCollectCount)";
-                registry.Record(adapterKey, "PreloadGcThrottle.IL", HookInstallStatus.Unsupported, "Expected exactly 1 zero-arg GC.Collect() in each MoveNext");
+                registry.Record(adapterKey, "PreloadGcThrottle.IL", HookInstallStatus.Unsupported, "Expected exactly 1 zero-arg GC.Collect() in each selected MoveNext");
                 return;
             }
 
-            _targetRunMoveNext = runMoveNext;
-            _targetActMoveNext = actMoveNext;
+            _targetRunMoveNext = roomOnly ? null : runMoveNext;
+            _targetActMoveNext = roomOnly ? null : actMoveNext;
             _targetRoomMoveNext = roomMoveNext;
             _targetGcCollect = mGcCollect;
             _bridgeHandlePreloadGc = mBridge;
@@ -444,21 +448,21 @@ namespace Sts2PerfCompatFix {
                 if (!registry.TryPatchExact(adapterKey, "NGame.LoadRun(RunState,SerializableRoom)[B3]", mLoadRun, false, typeof(Task), new Type[] { typeof(RunState), typeof(SerializableRoom) }, preFlow, postFlow, finFlow, applied)) {
                     return AdapterInstallResult.Failed;
                 }
-                if (!registry.TryTranspile(adapterKey, "PreloadManager.LoadRunAssets.MoveNext[B3]", runMoveNext, trans, applied)) {
+                if (!roomOnly && !registry.TryTranspile(adapterKey, "PreloadManager.LoadRunAssets.MoveNext[B3]", runMoveNext, trans, applied)) {
                     return AdapterInstallResult.Failed;
                 }
-                if (!registry.TryTranspile(adapterKey, "PreloadManager.LoadActAssets.MoveNext[B3]", actMoveNext, trans, applied)) {
+                if (!roomOnly && !registry.TryTranspile(adapterKey, "PreloadManager.LoadActAssets.MoveNext[B3]", actMoveNext, trans, applied)) {
                     return AdapterInstallResult.Failed;
                 }
                 if (!registry.TryTranspile(adapterKey, "PreloadManager.LoadRoomAssets.MoveNext[B3]", roomMoveNext, trans, applied)) {
                     return AdapterInstallResult.Failed;
                 }
-                return AdapterInstallResult.Completed;
+                return roomOnly ? AdapterInstallResult.Degraded : AdapterInstallResult.Completed;
             });
 
             if (ok) {
                 _installed = true;
-                _statusTag = "Active(BackgroundRooms)";
+                _statusTag = roomOnly ? "Active(BackgroundRoomsOnly:" + guardErr + ")" : "Active(BackgroundRooms)";
             } else {
                 _installed = false;
                 _statusTag = "Failed(Rollback)";
@@ -565,28 +569,27 @@ namespace Sts2PerfCompatFix {
             );
         }
 
-        private static bool VerifyNoConflictingPatches(
-            MethodInfo mRun,
-            MethodInfo mAct,
-            MethodInfo mRoom,
-            MethodInfo runMoveNext,
-            MethodInfo actMoveNext,
-            MethodInfo roomMoveNext,
-            out string reason
+        internal static bool SelectSites(
+            MethodInfo mRun, MethodInfo mAct, MethodInfo mRoom,
+            MethodInfo runMoveNext, MethodInfo actMoveNext, MethodInfo roomMoveNext,
+            out bool roomOnly, out string reason
         ) {
-            MethodInfo[] checkedMethods = new MethodInfo[] { mRun, mAct, mRoom, runMoveNext, actMoveNext, roomMoveNext };
-            for (int i = 0; i < checkedMethods.Length; i++) {
-                Patches p = Harmony.GetPatchInfo(checkedMethods[i]);
-                if (p == null) continue;
-                if ((p.Prefixes != null && p.Prefixes.Count > 0) ||
-                    (p.Transpilers != null && p.Transpilers.Count > 0) ||
-                    (p.Finalizers != null && p.Finalizers.Count > 0)) {
-                    reason = "ExternalPatchOn:" + checkedMethods[i].Name;
-                    return false;
-                }
+            roomOnly = false;
+            // Room conflicts take precedence even if a launch patch is present.
+            if (Conflicts(mRoom, out reason) || Conflicts(roomMoveNext, out reason)) return false;
+            roomOnly = Conflicts(mRun, out reason) || Conflicts(runMoveNext, out reason) ||
+                       Conflicts(mAct, out reason) || Conflicts(actMoveNext, out reason);
+            return true;
+        }
+
+        private static bool Conflicts(MethodInfo method, out string reason) {
+            Patches p = Harmony.GetPatchInfo(method);
+            if (p != null && (p.Prefixes.Count != 0 || p.Transpilers.Count != 0 || p.Finalizers.Count != 0)) {
+                reason = "ExternalPatchOn:" + method.Name;
+                return true;
             }
             reason = null;
-            return true;
+            return false;
         }
 
         internal static bool VerifyExactlyOneGcCollectCall(MethodInfo moveNext, MethodInfo mGcCollect) {

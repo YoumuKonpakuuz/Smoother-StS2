@@ -8,9 +8,22 @@ using System.Threading;
 using MegaCrit.Sts2.Core.Modding;
 
 namespace Sts2PerfCompatFix {
-    // The game thread snapshots assembly references once after startup. Workers use
-    // only these references to prepare compiled-in and learned metadata.
-    // No scene calls or assembly discovery on a worker.
+    internal sealed class CompileClaims {
+        // The CLR can share a handle between List<string>.Clear and
+        // List<object>.Clear. Runtime MethodBase equality preserves the closed
+        // declaring type and method arguments as well as module identity.
+        private readonly HashSet<MethodBase> _jobs;
+        internal CompileClaims(int capacity) { _jobs=new HashSet<MethodBase>(capacity); }
+        internal bool Claim(MethodBase method) {
+            lock (_jobs) return _jobs.Add(method);
+        }
+        internal void Retry(MethodBase method) {
+            lock (_jobs) _jobs.Remove(method);
+        }
+    }
+
+    // Only the main thread reads ModManager. Workers use the snapshot for
+    // identity checks, then read Harmony metadata without accessing the scene.
     internal sealed class CommonPreparation {
         private readonly Module[] _modules;
         private readonly Type[] _types;
@@ -19,6 +32,12 @@ namespace Sts2PerfCompatFix {
         private readonly string[] _adaptive;
         private readonly AdaptiveMap _index;
         private readonly bool _captureAvailable;
+        private readonly CompileClaims _claims;
+        private readonly int _historyCount;
+        private int _duplicates;
+        private readonly Lazy<MethodInfo[]> _patches;
+        private int _nextPatch, _preparedPatches, _skippedPatches;
+        private double _scanMs;
         private int _learned, _closed, _absent, _ignored;
         private readonly HashSet<ushort> _existing;
 
@@ -31,7 +50,8 @@ namespace Sts2PerfCompatFix {
                 if(mod.state!=ModLoadState.Loaded || mod.assemblies==null)continue;
                 foreach(var a in mod.assemblies) {
                     if(a==null || a==typeof(CommonPreparation).Assembly || a.IsCollectible || a.IsDynamic)continue;
-                    active.Add(a.ManifestModule);
+                    try { active.Add(a.ManifestModule); }
+                    catch (Exception) { /* One unavailable module must not drop the whole snapshot. */ }
                 }
             }
             var result=new Module[active.Count];
@@ -39,18 +59,24 @@ namespace Sts2PerfCompatFix {
             return result;
         }
 
-        internal static Module[] MatchActive(Module[] standard, Module[] active, Guid[] expected) {
-            if(standard.Length>expected.Length)throw new InvalidOperationException("Plan identities");
-            var candidates=new Module[expected.Length];
-            Array.Copy(standard,candidates,standard.Length);
+        internal static Dictionary<Guid,Module> UniqueActive(Module[] active) {
             var unique=new Dictionary<Guid,Module>();
             foreach(var m in active) {
                 if(m==null || m.Assembly.IsDynamic || m.Assembly.IsCollectible)continue;
                 Guid key=m.ModuleVersionId;
+                if(key==Guid.Empty)continue;
                 Module existing;
                 if(!unique.TryGetValue(key,out existing))unique[key]=m;
                 else if(existing!=m)unique[key]=null;
             }
+            return unique;
+        }
+
+        internal static Module[] MatchActive(Module[] standard, Module[] active, Guid[] expected) {
+            if(standard.Length>expected.Length)throw new InvalidOperationException("Plan identities");
+            var candidates=new Module[expected.Length];
+            Array.Copy(standard,candidates,standard.Length);
+            var unique=UniqueActive(active);
             for(int i=standard.Length;i<expected.Length;i++)unique.TryGetValue(expected[i],out candidates[i]);
             return CheckModules(candidates,expected);
         }
@@ -63,12 +89,18 @@ namespace Sts2PerfCompatFix {
             };
             _modules=MatchActive(platform,active,CommonCodePlan.Ids);
             _index=new AdaptiveMap(platform,active);
-            _adaptive=AdaptiveCapture.Load(_index,out _captureAvailable);
+            string[] history=AdaptiveCapture.Load(_index,out _captureAvailable);
+            _historyCount=history.Length;
+            _adaptive=_index.ForSession(history);
+            _absent=_historyCount-_adaptive.Length;
             foreach(var m in _modules)if(m==null)_missing++;
             _existing = new HashSet<ushort>(CombatCodeProfile.Rows);
             _baseCount = _modules[0]==game && CombatCodeProfile.Matches(game.ModuleVersionId) ? CombatCodeProfile.Rows.Length : 0;
             _staticCount = _baseCount + CommonCodePlan.Jobs.Length/2;
             _total = _staticCount + _adaptive.Length;
+            _claims = new CompileClaims(_total);
+            if(active.Length!=0 && Environment.GetEnvironmentVariable("STS2_TEST_PATCH_PREP")!="0")
+                _patches=new Lazy<MethodInfo[]>(delegate { return PatchJobs(active); });
             _types = new Type[CommonCodePlan.TypeCount+1];
             LoadTypes();
         }
@@ -136,9 +168,36 @@ namespace Sts2PerfCompatFix {
             return CombatCodeWarmup.Eligible(method) ? method : null;
         }
 
+        private MethodInfo[] PatchJobs(Module[] active) {
+            long start=Stopwatch.GetTimestamp();
+            try {
+                var plan=new CombatPatchPlan(active,delegate { return CombatCodeWarmup.WaitForSlot(0); });
+                var jobs=plan.Collect();
+                _skippedPatches=plan.Failures;
+                return jobs;
+            } catch(Exception) {
+                _skippedPatches++;
+                return Array.Empty<MethodInfo>();
+            } finally { _scanMs=Stopwatch.GetElapsedTime(start).TotalMilliseconds; }
+        }
+
+        // Only after all standard and learned tickets have been assigned.
+        // Reuse the existing lanes, combat pause and per-session method claims.
+        private void PreparePatches(int lane) {
+            if(_patches==null || !CombatCodeWarmup.WaitForSlot(lane))return;
+            var jobs=_patches.Value;
+            while(CombatCodeWarmup.WaitForSlot(lane)) {
+                int i=Interlocked.Increment(ref _nextPatch)-1;
+                if(i>=jobs.Length)break;
+                try {
+                    if(PrepareOnce(jobs[i]))Interlocked.Increment(ref _preparedPatches);
+                } catch(Exception) { Interlocked.Increment(ref _skippedPatches); }
+            }
+        }
+
         private void Work(int lane) {
             // A worker failure cannot unwind the game process.
-            try { WorkBlocks(lane); }
+            try { WorkBlocks(lane); PreparePatches(lane); }
             catch(Exception) { Interlocked.Increment(ref _errors); }
         }
 
@@ -150,6 +209,15 @@ namespace Sts2PerfCompatFix {
             if(ticket<2*paired)
                 return (ticket>>1)+((ticket&1)==0 ? standard : 0);
             return ticket-paired+(standard<learned ? standard : 0);
+        }
+
+        private bool PrepareOnce(MethodBase target) {
+            if (!_claims.Claim(target)) {
+                Interlocked.Increment(ref _duplicates);
+                return false;
+            }
+            try { RuntimeHelpers.PrepareMethod(target.MethodHandle); return true; }
+            catch { _claims.Retry(target); throw; }
         }
 
         private void WorkBlocks(int lane) {
@@ -164,7 +232,7 @@ namespace Sts2PerfCompatFix {
                         var target=_index.Decode(_adaptive[i-_staticCount]);
                         if(target==null) {absent++;continue;}
                         if(!CombatCodeWarmup.WaitForSlot(0))break;
-                        RuntimeHelpers.PrepareMethod(target.MethodHandle);
+                        if(!PrepareOnce(target)) { ignored++;continue; }
                         prepared++;
                         if(target.IsGenericMethod)closed++;
                     } catch(Exception) {ignored++;}
@@ -180,7 +248,7 @@ namespace Sts2PerfCompatFix {
                     var method=Resolve(_modules[code>>24], code&0xFFFFFF, owner);
                     if (method==null) {missed++;continue;}
                     if(!CombatCodeWarmup.WaitForSlot(0))break;
-                    RuntimeHelpers.PrepareMethod(method.MethodHandle);
+                    if(!PrepareOnce(method))continue;
                     if(entry<0)original++;
                     else {extra++;if(type!=0)generic++;if((code>>24)>=ModSlot)mods++;}
                 } catch (Exception) { failed++; }
@@ -225,8 +293,11 @@ namespace Sts2PerfCompatFix {
             foreach(var t in peers)t.Join();
             double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             bool cancelled=CombatCodeWarmup.Stopping;
-            summary=Summary(_captureAvailable,_adaptive.Length,_learned,_absent+_ignored,
-                _base+_extra,_started,ms,cancelled,_errors);
+            summary=Summary(_captureAvailable,_historyCount,_learned,_absent+_ignored,
+                _base+_extra,_started,ms,cancelled,_errors) +
+                " filtered="+(_historyCount-_adaptive.Length)+" duplicates="+_duplicates+
+                " patches="+_preparedPatches+" patchJobs="+(_patches!=null && _patches.IsValueCreated ? _patches.Value.Length : 0)+
+                " patchSkips="+_skippedPatches+" patchScanMs="+_scanMs.ToString("F2",CultureInfo.InvariantCulture);
             return string.Format(CultureInfo.InvariantCulture,
                 "CodeWarmup prepared={0} skip={1} cancelled={2} error={3} elapsed={4:F1} common={5} generic={6} threads={7} unsupportedTypes={8} modJobs={9} missingModules={10} learned={11} closed={12} absent={13} ignored={14}",
                 _base,_miss,cancelled,_errors==0?"none":_errors.ToString(CultureInfo.InvariantCulture),

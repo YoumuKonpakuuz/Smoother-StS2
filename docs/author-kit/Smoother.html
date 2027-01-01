@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Smoother StS2 · 贴图清单工具</title>
+<style>
+*{box-sizing:border-box}html{--ink:#18392f;--muted:#566a60;--line:#d9ded5;--green:#1e654b;--leaf:#dcf1df;--orange:#eaa75c;--sand:#f4f3eb;color:var(--ink);background:var(--sand);font:15px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif}body{margin:0}header{background:#fffef9;border-bottom:1px solid var(--line)}.wrap{max-width:1160px;padding:0 34px;margin:auto}.row,header .wrap{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header .wrap{padding-top:16px;padding-bottom:16px;font-size:18px;font-weight:700}.right{margin-left:auto}.badge{display:inline-flex;align-items:center;gap:7px;color:var(--green);font-size:13px;letter-spacing:.04em}.badge:before{content:"";width:8px;height:8px;background:#529169;border-radius:50%}button,input{font:inherit;color:inherit}button,.pick{cursor:pointer;font-weight:600;background:white;border:1px solid var(--line);border-radius:10px;padding:8px 14px;transition:background .15s}button:not(:disabled):hover,.pick:hover{background:#e5efe5}button:disabled{opacity:.48;cursor:default}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #ebae53;outline-offset:2px}h1,h2,h3,p{margin:0}h1{font-size:clamp(26px,4vw,36px);font-weight:740;letter-spacing:-.025em;line-height:1.3}h2{font-size:18px;font-weight:700}p{color:var(--muted)}small,.small{font-size:13px;color:var(--muted)}.intro{padding:32px 0 23px}.intro p{margin-top:7px}.intro code{color:var(--green);font-weight:600}.grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(320px,1fr);gap:20px;align-items:start}.box{padding:22px;background:#fffefa;border:1px solid var(--line);border-radius:18px;box-shadow:0 3px 7px #2b443505}.box+.box{margin-top:16px}.num{display:inline-flex;align-items:center;justify-content:center;background:var(--leaf);width:27px;height:27px;font-size:14px;border-radius:50%;margin-right:9px;color:#245439}.drop{border:1.5px dashed #8aa896;border-radius:13px;background:#f1f6ec;padding:18px;margin-top:15px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}.drop.over,body.over .drop{background:#d9f3d7;border-color:#275942}.drop svg{flex:none}.drop strong,.item b{display:block;overflow-wrap:anywhere}.pick{background:var(--green);color:white;border:0}.pick:hover{background:#12462f}.text{min-width:0;flex:1}.scope{margin-top:19px}.scope label{cursor:pointer;display:inline-flex;align-items:center;gap:4px;font-size:14px}input[type=radio],input[type=checkbox]{accent-color:#226044;flex-shrink:0;width:17px;height:17px}.input{width:100%;min-width:0;background:#fff;border:1px solid #cbd5cc;border-radius:9px;padding:9px 12px;margin-top:12px}#scopeHelp{margin-top:6px}#message{font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}#message:not(:empty){margin-top:12px}#message[data-kind=bad]{color:#a02f22;background:#fff0e5;padding:10px;border-radius:9px}.filter{margin:13px 0 6px;display:flex;gap:9px}.filter .input{margin:0}.filter button{flex:none;font-size:13px}.list{max-height:355px;overflow:auto;scrollbar-width:thin;margin-top:8px;border-top:1px solid var(--line)}.item{cursor:pointer;padding:11px 6px;display:flex;gap:10px;align-items:center;border-bottom:1px solid #e6e9e2}.item:has(input:checked){background:#ebf4eb}.item:hover{background:#f5f6f0}.item b{font:600 14px/1.45 Consolas,monospace;color:#254e39}.item small{display:block;overflow-wrap:anywhere}.item .cost{font:13px/1.5 Consolas,monospace;text-align:right;flex:none;color:#526255}.empty{text-align:center;padding:28px 4px}.aside{position:sticky;top:16px;min-width:0}.preview{background:#153d32;color:#f5f8e9;border-radius:18px;padding:23px}.preview .num{background:#32614f;color:#e4f9d3}.preview .light{color:#c0d8c9}.preview h2{font-family:Consolas,monospace;font-size:19px}.preview pre{min-height:117px;max-height:240px;overflow:auto;margin:14px 0;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:10px;background:#0d2d24;color:#dbefc8;font:14px/1.55 Consolas,monospace}.meter{height:5px;border-radius:4px;background:#366254;margin:10px 0 13px;overflow:hidden}.meter div{background:#d2ed9f;height:100%;width:0}#download{color:#253123;background:#ffc377;border:none;flex:1;padding:11px 9px}#download:enabled:hover{background:#ffd898}#copy{color:#fff;background:transparent;border:1px solid #78998c;padding:10px 14px}#copy:enabled:hover{background:#235540}.preview p{margin-top:12px;font-size:13px}.help{padding:20px 10px 16px}.help b{font-size:15px}ol{margin:10px 0 0;padding-left:20px;color:var(--muted)}li{margin:7px 0}code{font-family:Consolas,monospace}footer{padding:26px 0 35px;font-size:13px;color:var(--muted)}.status{color:var(--green);font-weight:650}#file{display:none}[hidden]{display:none!important}@media(max-width:850px){.wrap{padding-left:18px;padding-right:18px}.grid{grid-template-columns:1fr}.aside{position:static}.box,.preview{padding:17px}.intro{padding:21px 0}.drop{padding:14px}.scope{gap:8px}.drop svg{display:none}.help{padding-bottom:0}.filter{flex-wrap:wrap}.filter input{flex:1;min-width:130px}.item .cost{font-size:12px}.badge{letter-spacing:0}header .wrap{font-size:16px}}@media(max-width:420px){.drop .pick{width:100%}.drop .text{flex-basis:100%}.badge{font-size:12px}.item{gap:4px}.box{padding:14px}.scope strong{flex-basis:100%}}
+.evidence{margin-top:13px;padding:11px 13px;background:#f1f6ec;border:1px solid #d9e4d2;border-radius:12px}
+.evidence p{margin-top:5px;overflow-wrap:anywhere}.evidence button{font-size:13px;padding:6px 10px}
+#logStatus[data-kind="bad"]{color:#8c321f}.item .seen{display:block;color:#17593b;font-size:12px;font-weight:600;margin-top:3px}
+@media(max-width:420px){.preview pre{font-size:11px;line-height:1.7;padding:10px}.evidence .small.right{display:none}}
+#review{font-size:13px;margin-top:9px;border-top:1px solid #d5dfce;padding-top:8px}
+#review summary{cursor:pointer;font-weight:650}#reviewList{padding:0;margin:6px 0 0;list-style:none}
+#useObserved{margin-top:9px;white-space:normal;max-width:100%;overflow-wrap:anywhere}.rootItem{background:white;padding:10px 12px;border-radius:9px;overflow-wrap:anywhere;margin-top:8px}
+.rootItem.inferred{background:#fff7ea;border-left:4px solid #d69b51}.rootItem.inferred b{color:#774517}
+.rootItem code{display:block;margin:3px 0 5px;color:#124e3b}.rootItem small{display:block;font-size:12px}
+</style>
+</head>
+<body>
+<header><div class="wrap"><svg aria-hidden="true" width="32" height="36" viewBox="0 0 32 36"><rect x="2" y="5" width="21" height="29" rx="4" fill="#d69b51" transform="rotate(-8 10 20)"/><rect x="8" y="2" width="22" height="30" rx="4" fill="#1b5b45" stroke="#fffef9" stroke-width="2"/><path d="M19 8 Q19 16 26 17 Q19 17 19 25 Q19 17 12 17 Q19 16 19 8" fill="#fff0c0"/></svg>Smoother StS2<span class="right badge">本机处理 · 无上传</span></div></header>
+<main class="wrap">
+<section class="intro"><h1>给你的模组生成贴图清单</h1><p>选择常用的小图，下载 <code>smoother.txt</code>，放在自己模组的清单旁边。无需重新打包。</p></section>
+<div class="grid">
+<div>
+<section class="box">
+<h2><span class="num">1</span>打开模组主包</h2>
+<div class="drop" id="drop">
+<svg aria-hidden="true" width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="#32634c" stroke-width="1.8" stroke-linejoin="round"><path d="M3 8a2 2 0 0 1 2-2h8l3 4h11a2 2 0 0 1 2 2v13H3z"/><path d="M16 23V13m-4 4 4-4 4 4"/></svg>
+<div class="text"><strong id="pack">把主 .pck 文件拖到这里</strong><p class="small" id="packInfo">可一并选中主清单、已有的 smoother.txt 和一份首次加载报告或详细战斗日志。</p></div>
+<input type="file" multiple id="file" accept=".pck,.json,.txt,.log"><button class="pick" id="open">选取文件</button></div>
+<div class="row scope"><strong>适用范围</strong><label><input type="radio" name="who" id="own" checked>本模组的角色</label><label><input type="radio" name="who" id="specific">皮肤或指定角色</label></div>
+<input id="hero" hidden class="input" placeholder="例如 SILENT 或 TIPHERA" maxlength="96" list="roles" aria-label="角色内部 ID"><datalist id="roles"><option value="SILENT"><option value="IRONCLAD"><option value="DEFECT"><option value="NECROBINDER"><option value="REGENT"><option value="FOOL"></datalist>
+<p class="small" id="scopeHelp">角色类要由本模组提供。皮肤和纯资源包请选择指定角色。</p>
+<div id="message" aria-live="polite"></div>
+</section>
+<section class="box"><div class="row"><h2><span class="num">2</span>勾选需要的贴图</h2><span id="total" class="right small">等待选择主包</span></div>
+<p class="small" style="margin-top:9px">建议先选 1～3 张。优先考虑首次出牌时才加载的图标和特效，已有预热的可以跳过。</p>
+<div class="evidence" id="evidence" hidden>
+<div class="row"><input type="file" id="logFile" accept=".log,.json" hidden><button id="logPick">用首次加载报告或日志筛选</button>
+<button id="logView" hidden>查看全部贴图</button><span class="small right">可选 · 报告或日志</span></div>
+<p id="logStatus" class="small" role="status">只在本机检查。不会上传，也不会替你勾选。</p>
+<button id="useObserved" type="button" hidden></button>
+<details id="review" hidden><summary>进阶作者 · 查看骨骼与场景线索</summary>
+<p id="reviewText" role="status" class="small"></p><ol id="reviewList"></ol></details></div>
+<div class="filter"><input class="input" type="search" id="filter" disabled placeholder="按名称或路径搜索" aria-label="搜索贴图"><button id="chosen" disabled>只看已选</button><button id="clear" disabled>清空</button></div>
+<div class="list" id="list"><p class="empty">这里会列出文件包中可用的图片。</p></div>
+<p class="small" id="foot"></p></section>
+</div>
+<aside class="aside">
+<section class="preview"><div class="row"><h2><span class="num">3</span>smoother.txt</h2><span class="right small light" id="bytes">0 B</span></div>
+<pre id="output" tabindex="0"># 勾选后会在这里生成内容</pre>
+<div class="row light"><span id="count">已选 0 / 8 张</span><span id="size" class="right">估算 0 / 8 MiB</span></div>
+<div class="meter"><div id="bar"></div></div>
+<div class="row"><button id="download" disabled>下载清单</button><button id="copy" disabled>复制</button></div>
+<p id="save" role="status" class="light">只生成文本。不会修改原包或其他预热设置。</p>
+</section>
+<section class="help"><b>下载后怎么用？</b><ol>
+<li>把 <code>smoother.txt</code> 放到 <code id="near">你的模组.json</code> 同一目录，只带上这一个文本文件。</li>
+<li>完整重启游戏，进入目标角色的单人对局。</li>
+<li>在 <code>godot.log</code> 搜索 <code>TextureSheet</code>。已准备或正在加载的图片会自动让开。</li></ol></section>
+</aside>
+</div>
+<footer>支持 Smoother StS2 1.1.0 及以上版本。若没有合适的小图，可以不接入，自动学习仍会工作。</footer>
+</main>
+<script>
+// Shared by the local author page and Node validator. All reads are bounded.
+const Sheet = (() => {
+  'use strict';
+  const mib = 1024 * 1024;
+  const validId = s => typeof s === 'string' && /^(?!\.)(?!.*\.\.)[\p{L}\p{Nd}_.-]{1,96}$/u.test(s);
+  const roleId = s => typeof s === 'string' && /^[\p{L}\p{Nd}_.-]{1,96}$/u.test(s);
+  const validPath = p => typeof p === 'string' && p.length <= 256 && /^res:\/\/[^./][^/]*\/.+\.(png|jpg|jpeg|webp)$/.test(p) &&
+    !/[\\:#?\x00-\x1f\x7f-\x9f]/.test(p.slice(6)) && !p.includes('..') && !p.includes('/./') && !p.slice(6).includes('//');
+  function assert(ok, msg) { if (!ok) throw Error(msg); }
+  const decode = buffer => new TextDecoder('utf-8', {fatal:true}).decode(buffer);
+  const bytes = text => new TextEncoder().encode(text).length;
+  const estimate = (w,h) => (w>0 && h>0 && w<=2048 && h<=2048 && w*h*6<=4*mib) ? Math.max(64, Math.ceil(w*h*6/1024)) : 0;
+  async function indexPack(file,details=false) {
+    async function read(start, length) {
+      assert(Number.isSafeInteger(start) && Number.isSafeInteger(length) && start>=0 && length>=0 &&
+        length<=4*mib && start+length<=file.size,'PCK bounds');
+      const buf=await file.slice(start,start+length).arrayBuffer();
+      assert(buf.byteLength===length,'Incomplete file');
+      return new DataView(buf);
+    }
+    const head=await read(0,40);
+    const version=head.getUint32(4,true), flags=head.getUint32(20,true);
+    assert(head.getUint32(0,true)===0x43504447 && [2,3].includes(version) && !(flags&~2),'Unsupported or encrypted PCK');
+    const base=Number(head.getBigUint64(24,true)), offset=version===3 ? Number(head.getBigUint64(32,true)) : 96;
+    assert(base<=file.size && offset>=96 && offset+4<=file.size,'Invalid pack header');
+    const index=await read(offset,Math.min(file.size-offset,4*mib));
+    const total=index.getUint32(0,true);
+    assert(total>0 && total<=32768,'Unsupported PCK file count');
+    let pos=4;
+    const files=new Map(), imports=[];
+    for (let i=0;i<total;i++) {
+      const length=index.getUint32(pos,true); pos+=4;
+      assert(length>0 && length<=1024 && pos+length+36<=index.byteLength,'Invalid or oversized PCK index');
+      let name=decode(new Uint8Array(index.buffer,pos,length)).replace(/\0+$/,'');pos+=length;
+      if (!name.startsWith('res://')) name='res://'+name;
+      const start=base+Number(index.getBigUint64(pos,true)), size=Number(index.getBigUint64(pos+8,true));
+      const entryFlags=index.getUint32(pos+32,true);pos+=36;
+      const img=name.endsWith('.import') && validPath(name.slice(0,-7));
+      const metadata=details && /\.(?:tres|tscn|import|gdshader|spatlas|spskel|json)$/.test(name);
+      if (entryFlags || (!img && !name.endsWith('.ctex') && !metadata)) continue;
+      assert(start>=base && size>0 && start+size<=file.size && !files.has(name),'Invalid or duplicate entry');
+      files.set(name,{start,size});
+      if (img && size<=8192) imports.push(name);
+    }
+    return {read,files,imports};
+  }
+  async function catalog(file, progress=()=>{}) {
+    const {read,files,imports}=await indexPack(file);
+    const paths=[], skipped=[];
+    let done=0;
+    async function inspect(name) {
+      const entry=files.get(name), path=name.slice(0,-7);
+      const meta=decode((await read(entry.start,entry.size)).buffer);
+      if (!meta.includes('type="CompressedTexture2D"')) return;
+      let best=0,item;
+      for (let line of meta.split(/\r\n?|\n/)) {
+        line=line.trim();
+        if (line==='[deps]' || line==='[params]') break;
+        const m=line.match(/^path(?:\.[^=]+)?="([^"]+\.ctex)"$/);
+        if (!m || !files.has(m[1])) continue;
+        const texture=files.get(m[1]);
+        if (texture.size<16) continue;
+        const h=await read(texture.start,16);
+        if (h.getUint32(0,true)!==0x32545347 || h.getUint32(4,true)>1) { best=0;break; }
+        const w=h.getInt32(8,true), y=h.getInt32(12,true), cost=estimate(w,y);
+        if (!cost) { best=0;break; }
+        if (cost>best) {best=cost;item={path,w,h:y,kiB:cost};}
+      }
+      if (best) paths.push(item); else skipped.push(path);
+    }
+    for (let i=0;i<imports.length;i+=12) {
+      await Promise.all(imports.slice(i,i+12).map(inspect));
+      done=Math.min(i+12,imports.length);progress(done,imports.length);
+    }
+    paths.sort((a,b)=>a.kiB-b.kiB || (a.path<b.path?-1:1));
+    return {paths,skipped,imports:imports.length};
+  }
+  function check(text,id,items) {
+    assert(validId(id),'Invalid manifest id');
+    const available=new Map(items.map(i=>[i.path,i])), paths=[], errors=[], warnings=[];
+    if (bytes(text)>4096) errors.push('4 KiB limit');
+    let hero='', started=false, size=0;
+    text.replace(/^\uFEFF/,'').split(/\r\n?|\n/).forEach((raw,n)=>{
+      const line=raw.trim(), at='L'+(n+1)+' ';
+      if (!line || line.startsWith('#')) return;
+      if (line.startsWith('@')) {
+        if (started || !roleId(line.slice(1))) errors.push(at+'invalid @ROLE');
+        else hero=line.slice(1);
+        started=true; return;
+      }
+      started=true;
+      const path=line.replace(/\\/g,'/'), full=path.startsWith('res://') ? path : 'res://'+id+'/'+path;
+      if (!validPath(full) || !available.has(full)) { errors.push(at+'unknown, unsafe or oversized texture');return; }
+      if (paths.includes(full)) {warnings.push(at+'duplicate');return;}
+      paths.push(full);size+=available.get(full).kiB;
+    });
+    if (!paths.length) errors.push('No eligible images');
+    if (paths.length>8) errors.push('8 image limit');
+    if (size>8192) errors.push('8 MiB limit');
+    return {hero, paths,kiB:size, errors,warnings};
+  }
+  function output(hero, paths) {return (hero?'@'+hero+'\n':'')+paths.join('\n')+(paths.length?'\n':'');}
+  // Offline hints. An engine "Loading resource" line is a load attempt,
+  // not proof of a cache miss, a successful draw, ownership or time saved.
+  const logLimit = 32*mib;
+  // Evidence is local, advisory and independent from the game/asset manifest.
+  // A direct C# request does not prove a texture dependency itself was slow.
+  const firstUseLimit = 64 * 1024;
+  function fromReport(text,id,items,allowed) {
+    assert(bytes(text)<=firstUseLimit,'Expected a first-use report up to 64 KiB');
+    let x;
+    try { x=JSON.parse(text.replace(/^\uFEFF/,'')); }
+    catch { throw Error('Invalid first-use report'); }
+    assert(x && x.schema==='Smoother.FirstUse.v1' && roleId(x.hero) &&
+      Number.isInteger(x.battles) && x.battles>0 && x.battles<=2 &&
+      Array.isArray(x.entries) && x.entries.length<=32,'Invalid first-use report');
+    const catalog=new Map(items.map(s=>[s.path,s])),used=new Set(),matches=[];
+    const fold=s=>s.replace(/[_-]/g,'').toUpperCase();
+    for(const item of x.entries) {
+      assert(item && typeof item.path==='string' && validId(item.owner) && !used.has(item.path) &&
+        Number.isInteger(item.battles) && item.battles>0 && item.battles<=x.battles &&
+        Number.isInteger(item.end) && item.end>=0 && item.end<=item.battles,
+        'Invalid first-use entry');
+      const p=item.path,m=/^res:\/\/([^/]+)\//.exec(p);
+      assert(m && validId(m[1]) && ownFile(p,m[1]) && p.length+item.owner.length<=256 &&
+        (item.owner===m[1] || (fold(item.owner) && fold(m[1])===fold(item.owner))) &&
+        /\.(png|jpg|jpeg|webp|tscn|tres)$/.test(p),'Invalid first-use path');
+      used.add(p);
+      if(item.owner!==id || !catalog.has(p) || !allowed(p))continue;
+      matches.push({path:p,kiB:catalog.get(p).kiB,battles:item.battles,atEnd:item.end});
+    }
+    matches.sort((a,b)=>b.battles-a.battles||b.atEnd-a.atEnd||a.path.localeCompare(b.path));
+    return {reason:matches.length?'ok':'no-matches',source:'first-use',rooms:x.battles,
+      observedHero:matches.length?x.hero:'',reads:x.entries.length,matches};
+  }
+  function suggest(text,id,items) {return observed(text,id,items,validPath);}
+  function observed(text,id,items,allowed,group=false) {
+    assert(validId(id) && typeof text==='string' && text.length<=logLimit && bytes(text)<=logLimit,'Expected one UTF-8 game log up to 32 MiB');
+    if(/^\s*\{/.test(text))return fromReport(text,id,items,allowed);
+    const catalog = new Map(items.map(x=>[x.path,x]));
+    const candidates=new Map(), firstSeen=new Map(), heroes=new Set();
+    let packages=0, rooms=0, plays=0, reads=0, number=0, gap=0, open=null;
+    const mark='[INFO] Loading Godot PCK ', load='Loading resource: res://';
+    // Walk one line at a time. Never echo a game log, arbitrary card names or local paths.
+    for(let pos=0;pos<text.length;) {
+      let end=text.indexOf('\n',pos);
+      if(end<0)end=text.length;
+      let line=text.slice(pos,end);pos=end+1;++number;
+      if(number===1 && line.startsWith('\uFEFF'))line=line.slice(1);
+      if(line.endsWith('\r'))line=line.slice(0,-1);
+      ++gap;
+      if(line.length>4096)continue;
+      if(line.startsWith(mark)){
+        const file=line.slice(mark.length).replace(/\\/g,'/').split('/').pop();
+        if(file===id+'.pck')packages++;
+        open=null;continue;
+      }
+      if(line.startsWith(load))reads++;
+      if(packages!==1)continue;
+      if(line.startsWith('[INFO] Creating NCombatRoom ')){
+        const m=/^\[INFO\] Creating NCombatRoom with mode=ActiveCombat encounter=([^\s]{1,256})\.$/.exec(line);
+        open=m?{encounter:m[1],player:'',mixed:false,active:false,loads:new Map()}:null;continue;
+      }
+      const play=open && /^\[INFO\] Player ([0-9]{1,20}) playing card \S/.exec(line);
+      if(play){
+        if(open.player && open.player!==play[1])open.mixed=true;
+        open.player=play[1];open.active=true;++plays;gap=0;continue;
+      }
+      if(open && line.startsWith('[INFO] CHARACTER.')){
+        const win=/^\[INFO\] CHARACTER\.([^\s]{1,96}) has won against encounter ENCOUNTER\.(\S+)\.(?: |$)/.exec(line);
+        if(win){
+          if(open.player && !open.mixed && win[2]===open.encounter && roleId(win[1])){
+            rooms++;
+            for(const [path,v] of open.loads){
+              let record=candidates.get(path);
+              if(!record && firstSeen.get(path)!==v.first)continue;
+              if(heroes.size<2)heroes.add(win[1]);
+              if(!record) {
+                record={path,kiB:catalog.get(path).kiB,battles:0,loads:0,firstLine:v.first};
+                if(group)record.playNumber=v.playNumber;
+                candidates.set(path,record);
+              }
+              record.battles++;record.loads+=v.count;
+            }
+          }
+          open=null;
+        }
+        continue;
+      }
+      if(open && /^\[INFO\] (?:Creating |Preloading |Loading save|Returning to |Unloading )/.test(line)){
+        open=null;continue;
+      }
+      if(open && /^\[INFO\] (?:Wrote |Card rarity:|Player [0-9]+ (?:obtained|selected card reward))/.test(line))open.active=false;
+      if(!line.startsWith(load))continue;
+      const path=line.slice('Loading resource: '.length);
+      if(!catalog.has(path)||!allowed(path))continue;
+      const match=open && open.active && gap<=64;
+      if(!firstSeen.has(path))firstSeen.set(path,number);
+      if(!match)continue;
+      let v=open.loads.get(path);
+      if(!v){v={first:number,count:0,playNumber:plays};open.loads.set(path,v);}
+      v.count++;
+    }
+    const reason=packages!==1?'pack-marker':!reads?'no-resource-log':!rooms?'no-closed-combat':!candidates.size?'no-matches':'ok';
+    const matches=reason==='ok'?[...candidates.values()].sort((a,b)=>b.battles-a.battles||b.loads-a.loads||a.firstLine-b.firstLine):[];
+    const observedHero=matches.length && heroes.size===1?[...heroes][0]:'';
+    return {reason,rooms,plays,reads,observedHero,matches};
+  }
+  // Optional inspection for authors. Only inspect named, bounded text metadata and
+  // image headers. Never instantiate a scene, read shader source or execute scripts.
+  const ownFile = (p,id) => p.startsWith('res://'+id+'/') && p.length<=256 &&
+    validPath(p+'.png') && !/["<>|]/.test(p);
+  async function parents(file,text,id) {
+    const {read,files,imports}=await indexPack(file,true);
+    const scope=p=>ownFile(p,id)&&/\.(?:tres|tscn)$/.test(p);
+    const roots=[...files.keys()].filter(scope).map(path=>({path}));
+    const first=observed(text,id,roots,scope,true);
+    const {matches,...diagnosis}=first;
+    const manual=files.has('res://'+id+'/smoother.json');
+    const compact=first.source==='first-use';
+    if(!matches.length && !compact)return {...diagnosis,manual,candidates:[],checked:0,ignored:0};
+    const pages=imports.map(p=>({path:p.slice(0,-7)})).filter(x=>ownFile(x.path,id));
+    const signals=observed(text,id,pages,validPath,true);
+    const textures=new Map(signals.matches.map(x=>[x.path,x]));
+    let remaining=mib;
+    async function inspect(p,cap) {
+      const e=files.get(p);
+      assert(e && e.size<=cap && e.size<=remaining,'Unsupported metadata');
+      remaining-=e.size;
+      return decode((await read(e.start,e.size)).buffer);
+    }
+    async function remap(p,kind,suffix){
+      const body=(await inspect(p+'.import',8192)).split(/^\[(?:params|deps)\]/m,1)[0];
+      const targets=Array.from(body.matchAll(/^path(?:\.[^=\r\n]+)?="(res:\/\/\.godot\/imported\/[^"\r\n]+)"\s*$/gm),m=>m[1]);
+      assert(body.includes('type="'+kind+'"') && targets.length>0 && targets.length<=4 &&
+        targets.every(x=>files.has(x)&&x.endsWith(suffix)),'No imported target');
+      return targets;
+    }
+    async function image(p){
+      assert(ownFile(p,id) && validPath(p),'Image outside owner');
+      const targets=await remap(p,'CompressedTexture2D','.ctex');
+      let size=0;
+      for(const s of targets){
+        const entry=files.get(s);
+        assert(entry.size>=16,'Invalid header');
+        const h=await read(entry.start,16);
+        const w=h.getInt32(8,true),y=h.getInt32(12,true);
+        assert(h.getUint32(0,true)===0x32545347 && h.getUint32(4,true)<=1 &&
+          w>0 && y>0 && w<=2048 && y<=2048,'Unsupported texture header');
+        size=Math.max(size,Math.ceil(w*y*6/1024),64);
+      }
+      return size;
+    }
+    async function inspectRoot(r){
+      const related=new Set(), visited=new Set(),progress=new Set();
+      const chain=[];
+      async function walk(p,depth){
+        assert(depth<=2 && !progress.has(p),'Cycle or excessive depth');
+        if(visited.has(p))return;
+        assert(visited.size<8 && scope(p),'Unsupported child');
+        visited.add(p); progress.add(p);
+        const source=await inspect(p,65536);
+        const lines=source.split(/\r?\n/);
+        const entries=lines.filter(l=>/^\s*\[ext_resource\b/.test(l)).map(l=>{
+          const type=/\btype="([^"]+)"/.exec(l)?.[1],path=/\bpath="([^"]+)"/.exec(l)?.[1];
+          assert(type && path && ownFile(path,id) && (l.match(/\bpath\s*=/g)||[]).length===1 &&
+            (l.match(/\btype\s*=/g)||[]).length===1,'Unknown dependency');
+          return {type,path};
+        });
+        assert(entries.length>0&&entries.length<=16&&!/(\bscript\s*=|\bscript_class\b|\bGDScript\b|\bCSharpScript\b|\.gd"|\.cs"|\.gdc"|\.dll")/i.test(source),'Review manually');
+        if(p.endsWith('.tres')){
+          const atlas=entries.find(v=>v.type==='SpineAtlasResource'&&v.path.endsWith('.atlas'));
+          const skeleton=entries.find(v=>v.type==='SpineSkeletonFileResource'&&v.path.endsWith('.skel'));
+          assert(/^\[gd_resource type="SpineSkeletonDataResource"[\s\]]/.test(source)&&entries.length===2&&atlas&&skeleton,'Not a supported Spine resource');
+          const imported=await remap(atlas.path,atlas.type,'.spatlas');
+          await remap(skeleton.path,skeleton.type,'.spskel');
+          assert(imported.length===1,'Unsupported atlas');
+          const metadata=JSON.parse(await inspect(imported[0],65536));
+          assert(metadata.source_path===atlas.path&&typeof metadata.atlas_data==='string','Invalid atlas');
+          const prefix=atlas.path.slice(0,atlas.path.lastIndexOf('/')+1);
+          for(const page of metadata.atlas_data.replace(/\r\n/g,'\n').trim().split(/\n\s*\n/)) {
+            const name=page.split('\n',1)[0];
+            assert(/^[^\\/:?#\u0000-\u001f]+\.(png|webp|jpg|jpeg)$/.test(name),'Unrecognized atlas page');
+            related.add(prefix+name);
+            assert(related.size<=8,'Too many pages');
+            chain.push([p,atlas.path,prefix+name]);
+          }
+        } else {
+          assert(/^\[gd_scene[\s\]]/.test(source),'Unsupported scene');
+          for(const v of entries) {
+            if(v.type==='Texture2D'&&validPath(v.path)) {
+              related.add(v.path);chain.push([p,v.path]);
+            } else if((v.type==='PackedScene'&&v.path.endsWith('.tscn')) ||
+                      (v.type==='SpineSkeletonDataResource'&&v.path.endsWith('.tres'))) {
+              chain.push([p,v.path]);await walk(v.path,depth+1);
+            } else assert(v.type==='Shader'&&v.path.endsWith('.gdshader')&&files.has(v.path),'Unknown scene dependency');
+          }
+        }
+        assert(chain.length<=32 && related.size<=8,'Too many edges');
+        progress.delete(p);
+      }
+      await walk(r.path,0);
+      assert(related.size,'Unrecognized image set');
+      let imageKiB=0;
+      for(const p of related)imageKiB+=await image(p);
+      const loads=[...related].filter(p=>{
+        const t=textures.get(p);
+        return t && t.playNumber===r.playNumber && t.firstLine>r.firstLine && t.firstLine<=r.firstLine+64;
+      });
+      assert((compact||loads.length)&&imageKiB<=24576,'No correlated root or over budget');
+      const kind=r.path.endsWith('.tres')?'Spine data':'Scene';
+      const item={kind,path:r.path,images:[...related],observed:loads.length,imageKiB,chain};
+      if(compact)item.alsoInReport=item.images.filter(p=>textures.has(p));
+      if(r.inferred)return {...item,inferred:true};
+      return {...item,battles:r.battles,...(compact?{atEnd:r.atEnd}:{firstLine:r.firstLine})};
+    }
+    const candidates=[];let checked=0;
+    for(const r of matches.slice(0,32)) {
+      checked++;
+      try { candidates.push(await inspectRoot(r)); } catch { /* unverified format or dependency */ }
+    }
+    // A packed scene may be gone by the time its textures are sampled.
+    // Separate possible containers from observed roots, including cases
+    // where several scenes use the same images. Never invent a timestamp.
+    const possibleScenes=[];
+    let searched=0;
+    if(compact&&textures.size>=2) {
+      const direct=new Set(matches.map(x=>x.path));
+      for(const r of roots) {
+        if(checked+searched>=32||remaining<=0||possibleScenes.length>=8)break;
+        if(direct.has(r.path)||!r.path.endsWith('.tscn'))continue;
+        ++searched;
+        try {
+          const item=await inspectRoot({...r,inferred:true});
+          if(item.alsoInReport.length>=2)possibleScenes.push(item);
+        } catch { /* unknown or unsupported scene */ }
+      }
+    }
+    if(possibleScenes.length)diagnosis.observedHero=signals.observedHero;
+    return {...diagnosis,reason:candidates.length||possibleScenes.length?'ok':'no-matches',manual,
+      candidates,checked,ignored:matches.length-candidates.length,possibleScenes,searched};
+  }
+  return {validId,roleId,validPath,estimate,bytes,catalog,check,output,suggest,logLimit,firstUseLimit,parents};
+})();
+
+(() => {
+  'use strict';
+  const $=id=>document.getElementById(id);
+  let active=null,selected=new Set(),only=false,serial=0,text='',work=0;
+  const say=(msg='',bad=false)=>{$('message').textContent=msg;$('message').dataset.kind=bad?'bad':'';};
+  const el=(tag,txt,cls)=>{const x=document.createElement(tag);x.textContent=txt;if(cls)x.className=cls;return x;};
+  const mb=x=>Number((x/1024).toFixed(2))+'';
+  let found=new Map(),narrow=false;
+  // The advanced review is opt-in and read-only. Keep only the File handle
+  // while a valid log belongs to the current package. No automatic selections.
+  let logForReview=null,reviewSerial=0,roleHint='';
+  $('useObserved').onclick=()=>{
+    if(!active||work||!Sheet.roleId(roleHint))return;
+    $('specific').checked=true;$('hero').value=roleHint;update();
+  };
+  const isReport=name=>name.toLowerCase()==='smoother-first-use-v1.json';
+  function clearReview(){
+    ++reviewSerial;logForReview=null;roleHint='';$('useObserved').hidden=true;
+    $('review').hidden=true;$('review').open=false;
+    $('reviewText').textContent='';$('reviewList').replaceChildren();
+  }
+  $('review').ontoggle=async()=>{
+    const trigger=$('review');
+    if(!trigger.open||!active||!logForReview||work||trigger.dataset.ready==='true')return;
+    const pending=++reviewSerial,pack=active.file,owner=active.id,log=logForReview;
+    const output=$('reviewList');
+    output.replaceChildren();$('reviewText').textContent='正在核对本包内的资源引用…';
+    try{
+      const data=new TextDecoder('utf-8',{fatal:true}).decode(await log.arrayBuffer());
+      if(pending!==reviewSerial || log!==logForReview || data.length>Sheet.logLimit)return;
+      const r=await Sheet.parents(pack,data,owner);
+      if(pending!==reviewSerial || log!==logForReview)return;
+      trigger.dataset.ready='true';
+      const notice=r.manual?'检测到已有高级提示，请先检查已有安排。':'';
+      if(!r.candidates.length&&!r.possibleScenes?.length){
+        $('reviewText').textContent=notice+'没有找到可核对的上层资源。普通贴图清单不受影响。';return;
+      }
+      $('reviewText').textContent=notice+'这些线索仅供原作者检查。估算仅含图片，实际占用可能更高。请勿把场景或骨骼路径写入 smoother.txt。';
+      for(const item of r.candidates) {
+        const point=el('li','','rootItem');
+        const label=item.atEnd!==undefined?' · 缓存新增 '+item.battles+' 场 · 结算时仍在 '+item.atEnd+' 场':' · 第 '+item.firstLine+' 行';
+        point.append(el('b',(item.kind==='Spine data'?'Spine 骨骼':'场景')+label),
+          el('code',item.path),el('small','关联图片 '+item.images.length+' 张，估算 '+mb(item.imageKiB)+' MiB'));
+        if(item.atEnd!==undefined)point.append(el('small','主资源有缓存变化。下列图片有 '+item.alsoInReport.length+' 张也在报告中。箭头来自文件引用，没有单独计时。'));
+        else point.append(el('small','同一出牌区间内另有加载记录的图片 '+item.observed+' 张。'));
+        for(const chain of item.chain)point.append(el('small',chain.join(' → ')));
+        output.append(point);
+      }
+      for(const item of r.possibleScenes||[]) {
+        const point=el('li','','rootItem inferred');
+        point.append(el('b','可能相关的场景 · 未观察到场景本身'),el('code',item.path),
+          el('small','下列 '+item.alsoInReport.length+' 张图片在报告中出现。多个场景可共用这些图片，无法确定实际播放的是哪一个。'));
+        for(const path of item.alsoInReport)point.append(el('small',path));
+        output.append(point);
+      }
+    } catch(e) {
+      if(pending===reviewSerial)$('reviewText').textContent='无法完整核对依赖。原有选择不变。';
+    }
+  };
+  function resetEvidence(){
+    clearReview();
+    narrow=false;found=new Map();
+    $('logStatus').textContent='只在本机检查。不会上传，也不会替你勾选。';
+    $('logStatus').dataset.kind='';
+  }
+  async function openEvidence(file){
+    if(!file||work)return;
+    if(!active){say('先打开模组主包，再选首次加载报告或战斗日志。',true);return;}
+    const ticket=++serial;
+    work=ticket;
+    resetEvidence();update();
+    $('logStatus').textContent='正在本机检查日志…';
+    try{
+      if(isReport(file.name)){
+        if(file.size>Sheet.firstUseLimit)throw Error('首次加载报告上限为 64 KiB。');
+      }else if(!/\.log$/i.test(file.name)||file.size>Sheet.logLimit)throw Error('请选择 smoother-first-use-v1.json 或 32 MiB 以内的 .log。');
+      let body;
+      try{body=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());}
+      catch{throw Error('无法按 UTF-8 读取。请使用原始游戏日志。');}
+      if(ticket!==serial)return;
+      const check=Sheet.suggest(body,active.id,active.paths);
+      const compact=check.source==='first-use';
+      const reason={
+        'pack-marker':'没有找到唯一匹配的主包加载记录。请换用同一次启动的完整日志。',
+        'no-resource-log':'日志里没有资源加载明细。需要用 --verbose 启动游戏并完成战斗，普通日志无法筛选。',
+        'no-closed-combat':'没有找到完整的出牌与胜利记录。请换一份包含整场战斗的详细日志。',
+        'no-matches':'检查了 '+check.rooms+' 场胜利战斗，没有发现合适的新候选。保留原有设置即可。'
+      };
+      if(['ok','no-matches'].includes(check.reason)){
+        logForReview=file;$('review').dataset.ready='false';$('review').hidden=false;
+      }
+      if(!check.matches.length){
+        if(compact){
+          $('logStatus').textContent='本包没有可核实的小图候选。可展开下方线索检查骨骼与场景。';
+          if(!$('review').hidden)$('review').open=true;
+        }else $('logStatus').textContent=reason[check.reason]||'没有可核对的候选。';
+        return;
+      }
+      found=new Map(check.matches.map(e=>[e.path,e]));
+      narrow=true;only=false;$('filter').value='';
+      roleHint=check.observedHero;
+      const hint=compact?'本机报告的角色为 '+check.observedHero+'。':check.observedHero?'这批候选对应的胜利记录为 '+check.observedHero+'。':'';
+      $('logStatus').textContent=compact?'检测到 '+found.size+' 张本包小图在开场检查时未缓存，随后在战斗中出现。'+hint+'实际绘制和归属仍需核对。':'检查了 '+check.rooms+' 场胜利战斗，找到 '+found.size+' 张出牌后才有加载记录的图片。'+hint+'请核对归属并跳过已有预热的资源。';
+    }catch(e){
+      $('logStatus').textContent=e.message;$('logStatus').dataset.kind='bad';
+    }finally{if(ticket===serial){work=0;update();render();}}
+  }
+  $('logPick').onclick=()=>$('logFile').click();
+  $('logFile').onchange=()=>{const file=$('logFile').files[0];$('logFile').value='';openEvidence(file);};
+  $('logView').onclick=()=>{narrow=!narrow;only=false;$('filter').value='';update();render();};
+  function update(){
+    $('evidence').hidden=!active;
+    $('logPick').disabled=$('logView').disabled=!!work;
+    $('logView').hidden=!found.size;
+    $('logView').textContent=narrow?'查看全部贴图':'只看候选 · '+found.size;
+    $('logView').setAttribute('aria-pressed',String(narrow));
+    const scoped=$('specific').checked,hero=scoped?$('hero').value.trim():'';
+    $('hero').hidden=!scoped;
+    $('useObserved').hidden=!!work||!active||!roleHint||hero===roleHint;
+    $('useObserved').textContent=roleHint?'确认只用于 @'+roleHint:'';
+    $('scopeHelp').textContent=scoped?'填游戏内角色标识（Id.Entry）。不确定时请查角色定义或启动日志。':'角色类要由本模组提供。皮肤和纯资源包请选择指定角色。';
+    const missing=scoped && !Sheet.roleId(hero);
+    text=Sheet.output(hero,[...selected]);
+    const size=active?[...selected].reduce((total,p)=>total+active.map.get(p).kiB,0):0;
+    $('output').textContent=text || '# 勾选后会在这里生成内容';
+    $('count').textContent='已选 '+selected.size+' / 8 张';
+    $('size').textContent='估算 '+mb(size)+' / 8 MiB';
+    $('bytes').textContent=Sheet.bytes(text)+' B';
+    $('bar').style.width=(100*Math.min(1,Math.max(size/8192,selected.size/8)))+'%';
+    $('clear').disabled=!!work||!selected.size;
+    $('chosen').disabled=$('filter').disabled=!!work||!active;
+    $('chosen').textContent=only?'查看全部':'只看已选';
+    const wrong=missing||Sheet.bytes(text)>4096||size>8192||selected.size>8;
+    $('download').disabled=$('copy').disabled=!!work||!active||!selected.size||wrong;
+    $('save').textContent=missing?'请填写有效的目标角色 ID。':wrong?'已超过容量，请减少贴图。':'只生成文本。不会修改原包或其他预热设置。';
+  }
+  function render(){
+    const list=$('list');list.replaceChildren();
+    if (!active){list.append(el('p','打开一个主 PCK 以查看小型贴图。','empty'));return;}
+    const filter=$('filter').value.toLowerCase().trim();
+    const choices=narrow?[...found.keys()].map(path=>active.map.get(path)):active.paths;
+    const matches=choices.filter(it=>(!only||selected.has(it.path))&&it.path.toLowerCase().includes(filter));
+    $('total').textContent=only||filter||narrow?'显示 '+matches.length+' / '+active.paths.length+' 张':'可选 '+active.paths.length+' 张';
+    if(!matches.length)list.append(el('p',only?'暂时没有符合条件的已选图片。':'没有匹配的贴图。换个搜索词试试。','empty'));
+    let added=0;
+    function page(){
+      for (const item of matches.slice(added,added+100)){
+        const {path,w,h,kiB}=item,row=el('label','','item'),check=document.createElement('input');
+        check.type='checkbox';check.checked=selected.has(path);check.setAttribute('aria-label',path);
+        check.onchange=()=>{
+          if (check.checked) {
+            if(selected.size>=8||[...selected].reduce((sum,p)=>sum+active.map.get(p).kiB,kiB)>8192){
+              check.checked=false;say('最多选择 8 张，合计估算不超过 8 MiB。',true);return;
+            }
+            selected.add(path);
+          }else selected.delete(path);
+          say();update();if(only)render();
+        };
+        const label=el('div','','text'),slash=path.lastIndexOf('/');
+        label.append(el('b',path.slice(slash+1)),el('small',path.slice(0,slash)));
+        const obs=found.get(path);
+        if(obs)label.append(el('span',obs.atEnd!==undefined?'缓存新增 · '+obs.battles+' 场 · 结算时仍在 '+obs.atEnd+' 场':'出牌后加载 · '+obs.battles+' 场 · 首次见于第 '+obs.firstLine+' 行','seen'));
+        const cost=el('span',w+' × '+h,'cost');cost.append(document.createElement('br'),document.createTextNode(kiB+' KiB'));
+        row.append(check,label,cost);list.append(row);
+      }
+      added+=100;
+      if(added<matches.length){
+        const more=el('button','显示更多');more.onclick=()=>{more.remove();page();};list.append(more);
+      }
+    }
+    page();list.scrollTop=0;
+  }
+  async function load(files){
+    if (!files.length)return;
+    if(work){say('上一个文件仍在解析，请稍后重试。',true);return;}
+    const logs=files.filter(f=>/\.log$/i.test(f.name)||isReport(f.name));
+    if(logs.length>1){say('一次只检查一份报告或详细战斗日志。',true);return;}
+    files=files.filter(f=>f!==logs[0]);
+    if(!files.length){await openEvidence(logs[0]);return;}
+    const ticket=++serial;
+    const packs=files.filter(f=>/\.pck$/i.test(f.name)),json=files.filter(f=>/\.json$/i.test(f.name)),txt=files.filter(f=>f.name.toLowerCase()==='smoother.txt');
+    if(packs.length>1||json.length>1||txt.length>1 || packs.length+json.length+txt.length!==files.length){
+      say('每次选择一个主 PCK，最多附带一份主清单和一个 smoother.txt。',true);return;
+    }
+    const prior=active;let loaded=false;
+    let requireRole=!packs.length && $('own').disabled;
+    const sheet=txt[0];
+    const file=packs[0]||prior?.file;
+    if(!file){say('请先添加主 PCK。',true);return;}
+    if (selected.size && (packs.length||sheet) && !confirm('替换当前列表？未保存的勾选会丢失。'))return;
+    const lastPack=$('pack').textContent,lastInfo=$('packInfo').textContent,lastTotal=$('total').textContent,lastFoot=$('foot').textContent;
+    active=null;work=ticket;
+    update();render();say();$('pack').textContent=file.name;$('packInfo').textContent='正在读取目录…';
+    $('total').textContent='解析中';$('foot').textContent='';
+    try{
+      const id=file.name.slice(0,-4);
+      if(!Sheet.validId(id))throw Error('请使用清单 id 命名的未加密模组主包。');
+      if(json[0]){
+        if (json[0].size>256*1024)throw Error('模组清单过大。');
+        const manifest=JSON.parse(await json[0].text());
+        requireRole = manifest.has_dll!==true;
+        if (id!==manifest.id||manifest.has_pck!==true)throw Error('主包名和清单 id 不匹配，或清单未启用主包。');
+      }
+      const cat=(!packs.length && prior) || await Sheet.catalog(file,(num,total)=>{
+        if(serial===ticket)$('packInfo').textContent='检查导入信息 '+num+' / '+total;
+      });
+      if(ticket!==serial)return;
+      const current={file,id,paths:cat.paths,imports:cat.imports,map:new Map(cat.paths.map(x=>[x.path,x]))};
+      let check=null;
+      if(sheet){
+        if(sheet.size>4096)throw Error('smoother.txt 超过 4 KiB。');
+        const content=new TextDecoder('utf-8',{fatal:true}).decode(await sheet.arrayBuffer());
+        if(ticket!==serial)return;
+        check=Sheet.check(content,id,current.paths);
+        if(check.errors.length)throw Error('原文件有问题，请先核对：'+check.errors.slice(0,6).join('，'));
+      }
+      if(packs.length||sheet){selected.clear();only=false;$('filter').value='';narrow=false;}
+      if(packs.length){resetEvidence();$('hero').value='';$('own').checked=true;}
+      if(check){
+        selected=new Set(check.paths);
+        $('hero').value=check.hero;
+        $(check.hero?'specific':'own').checked=true;
+        if(check.errors.length||check.warnings.length) say('原清单检查 · '+[...check.errors,...check.warnings].slice(0,10).join('，')+'。请复核勾选和角色后再保存。',true);
+        else say('原清单已核对，可以继续编辑。');
+      }
+      $('own').disabled=requireRole;
+      if(requireRole)$('specific').checked=true;
+      active=current;loaded=true;
+      $('packInfo').textContent='已读取 '+current.imports+' 个图片导入条目'+(json.length?'，主清单匹配。':'。');
+      $('near').textContent=(json[0]?.name || id+'.json');
+      $('total').textContent='可选 '+current.paths.length+' 张';
+      $('foot').textContent='仅显示通过来源、格式和尺寸检查的已导入图片。估算不等于显存实占。';
+      if(!current.paths.length)say('此包未找到合适的图片。无需添加清单，也请保留原有的预热。',true);
+    }catch(e){
+      if(ticket!==serial)return;
+      active=prior;
+      $('pack').textContent=lastPack;$('packInfo').textContent=prior?lastInfo:'无法使用这组文件';
+      $('total').textContent=prior?lastTotal:'未加载';$('foot').textContent=lastFoot;
+      say('检查失败 · '+e.message+(prior?' 仍使用原主包 '+lastPack+'。':''),true);
+    }finally{if(ticket===serial){work=0;update();render();}}
+    if(loaded && logs.length && ticket===serial)await openEvidence(logs[0]);
+  }
+  $('own').onchange=$('specific').onchange=$('hero').oninput=update;
+  $('open').onclick=()=>$('file').click();
+  $('file').onchange=()=>{const files=Array.from($('file').files);$('file').value='';load(files);};
+  document.addEventListener('dragover',ev=>{ev.preventDefault();document.body.classList.add('over');});
+  document.addEventListener('dragleave',ev=>{if (!ev.relatedTarget)document.body.classList.remove('over');});
+  document.addEventListener('drop',ev=>{ev.preventDefault();document.body.classList.remove('over');load(Array.from(ev.dataTransfer.files));});
+  $('filter').oninput=render;
+  $('chosen').onclick=()=>{only=!only;narrow=false;update();render();};
+  $('clear').onclick=()=>{selected.clear();only=false;update();render();say();};
+  $('download').onclick=()=>{
+    if (!active||work||$('download').disabled)return;
+    const report=Sheet.check(text,active.id,active.paths);
+    if(report.errors.length || report.warnings.length){say('请检查角色和图片。',true);return;}
+    const a=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
+    a.href=url;a.download='smoother.txt';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+    $('save').textContent='若浏览器自动添加编号，请把文件名改回 smoother.txt。';
+  };
+  $('copy').onclick=async()=>{
+    try{await navigator.clipboard.writeText(text);$('save').textContent='已复制，保存为 UTF-8 的 smoother.txt。';}
+    catch {const r=document.createRange();r.selectNodeContents($('output'));const s=getSelection();s.removeAllRanges();s.addRange(r);$('save').textContent='文本已选中，按 Ctrl+C 复制。';}
+  };
+  update();
+})();
+</script>
+</body></html>

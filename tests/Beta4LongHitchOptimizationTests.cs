@@ -65,6 +65,10 @@ namespace Sts2PerfCompatFix.Tests {
                 return !(obj is int);
             }
 
+            public int TrialTextureKiB(string path,object obj) {
+                throw new InvalidOperationException("Ordinary dual-scope queues must not validate optional trials.");
+            }
+
             public long EstimateResourceBytes(object obj) {
                 string key = obj as string;
                 long bytes;
@@ -215,11 +219,57 @@ namespace Sts2PerfCompatFix.Tests {
             if (__instance is MegaCrit.Sts2.Core.Models.Cards.StrikeRegent) return false;
             __result = "changed"; return true;
         }
+        // Emit the unoptimized C# pattern even when VerifyLogic runs in Release.
+        private static MethodInfo DebugScope(bool unsafeMiss, bool invert) {
+            var name = new AssemblyName("PortraitTest" + Guid.NewGuid().ToString("N"));
+            var module = AssemblyBuilder.DefineDynamicAssembly(name, AssemblyBuilderAccess.Run).DefineDynamicModule("Scope");
+            var type = module.DefineType("CardPatch", TypeAttributes.Public);
+            var method = type.DefineMethod("Prefix", MethodAttributes.Static | MethodAttributes.Public,
+                typeof(bool), new[] { typeof(CardModel), typeof(string).MakeByRefType() });
+            method.DefineParameter(1, ParameterAttributes.None, "__instance");
+            method.DefineParameter(2, ParameterAttributes.None, "__result");
+            var il = method.GetILGenerator();
+            var cardType = typeof(MegaCrit.Sts2.Core.Models.Cards.StrikeRegent);
+            il.DeclareLocal(cardType);
+            il.DeclareLocal(typeof(bool));
+            il.DeclareLocal(typeof(bool));
+            var hit = il.DefineLabel();
+            var done = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, cardType);
+            il.Emit(OpCodes.Stloc_0);
+            il.Emit(OpCodes.Ldloc_0);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(invert ? OpCodes.Ceq : OpCodes.Cgt_Un);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ceq);
+            il.Emit(OpCodes.Stloc_1);
+            il.Emit(OpCodes.Ldloc_1);
+            il.Emit(OpCodes.Brfalse_S, hit);
+            if (unsafeMiss) {
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Stind_Ref);
+            }
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Stloc_2);
+            il.Emit(OpCodes.Br_S, done);
+            il.MarkLabel(hit);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stloc_2);
+            il.MarkLabel(done);
+            il.Emit(OpCodes.Ldloc_2);
+            il.Emit(OpCodes.Ret);
+            return type.CreateType().GetMethod("Prefix");
+        }
         public static void TestPortraitTypeScope() {
             var here = typeof(Beta4LongHitchOptimizationTests);
             var flags = BindingFlags.Static | BindingFlags.NonPublic;
             Type scope = RunExternalPortraitGuard.ScopedPortraitPrefix(here.GetMethod("OnlyOneCard", flags));
             Assert(scope == typeof(MegaCrit.Sts2.Core.Models.Cards.StrikeRegent), "Identify only the affected card type");
+            Assert(RunExternalPortraitGuard.ScopedPortraitPrefix(DebugScope(false, false)) == scope, "Negated debug type guard");
+            Assert(RunExternalPortraitGuard.ScopedPortraitPrefix(DebugScope(true, false)) == null, "Reject a result write on the mismatch path");
+            Assert(RunExternalPortraitGuard.ScopedPortraitPrefix(DebugScope(false, true)) == null, "Reject the reversed debug type guard");
             foreach (var name in new[] { "TouchOtherCards", "TouchAllCards", "InvertedScope", "ChangeResult" })
                 Assert(RunExternalPortraitGuard.ScopedPortraitPrefix(here.GetMethod(name, flags)) == null, "Unsafe pass-through " + name);
             Assert(_scopeCalls == 0, "Scope verification must not execute any prefix");
@@ -269,6 +319,40 @@ namespace Sts2PerfCompatFix.Tests {
                 new PortraitPatchDescriptor { Kind = PortraitPatchKind.Prefix, AssemblyName = "Sts2PerfCompatFix", DeclaringTypeFullName = "Sts2PerfCompatFix.SharedPreloadAndCombatHooks", MethodName = "BeforePortraitGetter", ReturnTypeFullName = "System.Void", ParameterCount = 1 },
                 new PortraitPatchDescriptor { Kind = PortraitPatchKind.Finalizer, AssemblyName = "Sts2PerfCompatFix", DeclaringTypeFullName = "Sts2PerfCompatFix.SharedPreloadAndCombatHooks", MethodName = "FinalizerPortraitGetter", ReturnTypeFullName = "System.Exception", ParameterCount = 2 }
             });
+
+            var overlayPrefix = new PortraitPatchDescriptor {
+                AssemblyName = "UnrelatedOverlay", Kind = PortraitPatchKind.Prefix, ReturnTypeFullName = "System.Boolean",
+                ParameterCount = 3, ParameterTypeFullNames = new[] { typeof(CardModel).FullName, "Godot.Texture2D&", "Godot.Texture2D&" }
+            };
+            var after = new PortraitPatchDescriptor {
+                AssemblyName = "UnrelatedOverlay", Kind = PortraitPatchKind.Postfix, ReturnTypeFullName = "System.Void",
+                ParameterCount = 2, ParameterTypeFullNames = new[] { "Godot.Texture2D&", "Godot.Texture2D" }
+            };
+            var overlay = new List<PortraitPatchDescriptor> { overlayPrefix, after };
+            overlay.AddRange(okPortPatches);
+            bool limited, tarotOwner;
+            Assert(RunExternalPortraitGuard.EvaluateRuntimeDescriptors(okPathPatches, overlay,
+                out hasCzn, out tarotOwner, out limited, out failReason) && limited && hasCzn,
+                "An extra texture getter limits speculation without suppressing a later claim owner");
+            Assert(!RunExternalPortraitGuard.EvaluateRuntimeDescriptors(overlay, okPortPatches,
+                out hasCzn, out tarotOwner, out limited, out failReason), "Never relax the portrait path audit");
+            var mutated = overlayPrefix;
+            mutated.Kind = PortraitPatchKind.Transpiler;
+            overlay.Add(mutated);
+            Assert(!RunExternalPortraitGuard.EvaluateRuntimeDescriptors(okPathPatches, overlay,
+                out hasCzn, out tarotOwner, out limited, out failReason), "Unknown getter transpilers still stop the plan");
+            foreach (string owner in new[] { "CznCore", "ClaudeFool", "BaseLib", "MomoLib", "Sts2PerfCompatFix",
+                "AnimeWaifuSilent", "NecrobinderFemPortraits", "STS2-RitsuLib.Runtime" }) {
+                mutated = overlayPrefix;
+                mutated.AssemblyName = owner;
+                overlay[overlay.Count - 1] = mutated;
+                Assert(!RunExternalPortraitGuard.EvaluateRuntimeDescriptors(okPathPatches, overlay,
+                    out hasCzn, out tarotOwner, out limited, out failReason), "Never weaken a known claim contract: " + owner);
+            }
+            Assert(RunExternalPortraitGuard.EvaluateRuntimeDescriptors(okPathPatches, okPortPatches,
+                out hasCzn, out tarotOwner, out limited, out failReason) && !limited,
+                "Verified hooks retain full deck, character pool and shared pool coverage");
+
             Assert(RunExternalPortraitGuard.EvaluatePatchDescriptors(okPathPatches, okPortPatches, out hasCzn, out failReason) && hasCzn && failReason == null,
                 "Verified exact patch signatures + BaseLib + MomoLib + CznCore ModelPortraitPatch must pass audit");
 
@@ -543,6 +627,28 @@ namespace Sts2PerfCompatFix.Tests {
                     Assert(cfPortraitAfter != null && cfPortraitAfter.ReturnType != null &&
                            string.Equals(cfPortraitAfter.ReturnType.FullName, "System.Void", StringComparison.Ordinal),
                         "Live ClaudeFool.Tarot.PortraitAfter return type mismatch");
+                    var body=PatchProcessor.GetOriginalInstructions(cfPortraitAfter);
+                    int lookup=body.FindIndex(x=>x.operand is MethodInfo && ((MethodInfo)x.operand).Name=="TryGetValue");
+                    Assert(lookup>=0 && RunExternalPortraitGuard.TarotMissReturns(body,cfTarot),
+                           "Real dictionary lookup and no-op miss");
+                    var keyChange=PatchProcessor.GetOriginalInstructions(cfPortraitAfter);
+                    keyChange.Find(x=>x.opcode==OpCodes.Ldstr).operand="foreign";
+                    Assert(!RunExternalPortraitGuard.TarotMissReturns(keyChange,cfTarot),
+                           "A different fallback card ID is not a verified lookup");
+                    var noGate=PatchProcessor.GetOriginalInstructions(cfPortraitAfter);
+                    noGate[lookup+1].opcode=OpCodes.Pop;
+                    Assert(!RunExternalPortraitGuard.TarotMissReturns(noGate,cfTarot),
+                           "No proof if dictionary hits and misses join");
+                    var noExit=PatchProcessor.GetOriginalInstructions(cfPortraitAfter);
+                    foreach(var op in noExit)if(op.opcode==OpCodes.Leave || op.opcode==OpCodes.Leave_S)op.opcode=OpCodes.Nop;
+                    Assert(!RunExternalPortraitGuard.TarotMissReturns(noExit,cfTarot),"A miss must exit before texture handling");
+                    var changedReturn=PatchProcessor.GetOriginalInstructions(cfPortraitAfter);
+                    changedReturn[changedReturn.Count-1].opcode=OpCodes.Nop;
+                    Assert(!RunExternalPortraitGuard.TarotMissReturns(changedReturn,cfTarot),"A shared tail may mutate the result");
+                    var extra=PatchProcessor.GetOriginalInstructions(cfPortraitAfter);
+                    extra[lookup+1].opcode=OpCodes.Brtrue_S;
+                    extra.Insert(lookup+2,new CodeInstruction(OpCodes.Stind_Ref));
+                    Assert(!RunExternalPortraitGuard.TarotMissReturns(extra,cfTarot),"Writes on the fallthrough path are unsafe");
                     ParameterInfo[] cfParms = cfPortraitAfter.GetParameters();
                     Assert(cfParms.Length == 2 &&
                            string.Equals(cfParms[0].ParameterType.FullName, "MegaCrit.Sts2.Core.Models.CardModel", StringComparison.Ordinal) &&
@@ -764,6 +870,10 @@ namespace Sts2PerfCompatFix.Tests {
             const long mb = 1024 * 1024;
             const System.Runtime.GCLatencyMode interactive = System.Runtime.GCLatencyMode.Interactive;
             Assert(PreloadGcThrottleBridge.CanUseBackground(100*mb, 999, 1000, false, interactive), "normal workstation");
+            Assert(!PreloadGcThrottleBridge.CanUseBackground(100*mb, 999, 1000, false, interactive, true, 0), "Preserve the first ordinary collection after external launch");
+            Assert(PreloadGcThrottleBridge.CanUseBackground(100*mb, 999, 1000, false, interactive, true, 1), "Later rooms can use background GC");
+            Assert(!PreloadGcThrottleBridge.CanUseBackground(100*mb, 1000, 1000, false, interactive, true, 1), "Still honor memory pressure in later rooms");
+            Assert(PreloadGcThrottleBridge.CanUseBackground(100*mb, 999, 1000, false, interactive, false, 0), "Uncontested launch retains its previous policy");
             Assert(!PreloadGcThrottleBridge.CanUseBackground(100*mb, 1000, 1000, false, interactive), "pressure boundary");
             Assert(!PreloadGcThrottleBridge.CanUseBackground(100*mb, 1010, 1000, false, interactive), "high load");
             Assert(!PreloadGcThrottleBridge.CanUseBackground(100*mb, 0, 1000, false, interactive), "missing load");
@@ -774,6 +884,10 @@ namespace Sts2PerfCompatFix.Tests {
             Assert(!PreloadGcThrottleBridge.CanUseBackground(100*mb, 500, 1000, false,
                 System.Runtime.GCLatencyMode.SustainedLowLatency), "respect caller latency settings");
         }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void OwnedLoad() { }
+        private static bool CustomLoadPrefix() { return true; }
 
         public static void TestB3PreloadGcThrottlePolicyAndRealSts2Il() {
             // 1. Policy unit tests (1ms = 10_000 ticks simulated)
@@ -917,6 +1031,41 @@ namespace Sts2PerfCompatFix.Tests {
                 "Real sts2.dll LoadActAssets.MoveNext has exactly 1 GC.Collect()");
             Assert(PreloadGcThrottleAdapter.VerifyExactlyOneGcCollectCall(mnRoom, mGcCollect),
                 "Real sts2.dll LoadRoomAssets.MoveNext has exactly 1 GC.Collect()");
+
+            bool roomOnly;
+            string reason;
+            Assert(PreloadGcThrottleAdapter.SelectSites(mRun, mAct, mRoom, mnRun, mnAct, mnRoom, out roomOnly, out reason)
+                && !roomOnly && reason == null, "Unmodified game retains all preload sites");
+            Type here = typeof(Beta4LongHitchOptimizationTests);
+            var flags = BindingFlags.NonPublic | BindingFlags.Static;
+            var owned = here.GetMethod("OwnedLoad", flags);
+            var external = new Harmony("Sts2PerfCompatFix.Test.ForeignPreload");
+            try {
+                external.Patch(owned, prefix: new HarmonyMethod(here.GetMethod("CustomLoadPrefix", flags)));
+                MethodInfo[] clean = { mRun, mAct, mRoom, mnRun, mnAct, mnRoom };
+                for (int i = 0; i < clean.Length; ++i) {
+                    var a = (MethodInfo[])clean.Clone();
+                    a[i] = owned;
+                    bool allowed = PreloadGcThrottleAdapter.SelectSites(a[0], a[1], a[2], a[3], a[4], a[5], out roomOnly, out reason);
+                    bool wantRoom = i != 2 && i != 5;
+                    Assert(allowed == wantRoom && roomOnly == wantRoom && reason == "ExternalPatchOn:OwnedLoad", "Check GC ownership at " + i);
+                }
+                Assert(!PreloadGcThrottleAdapter.SelectSites(owned, mAct, mRoom, mnRun, mnAct, owned, out roomOnly, out reason),
+                    "A launch conflict must never mask a room conflict");
+            } finally {
+                external.Unpatch(owned, HarmonyPatchType.All, external.Id);
+            }
+            // In room-only mode no Run/Act can set the policy's kept flag.
+            var roomPolicy = new PreloadGcThrottlePolicy(5000.0, 256L * 1024L * 1024L, ticksToMs);
+            long launchId = roomPolicy.BeginLaunchFlow(100);
+            PreloadGcDecision firstRoom;
+            Assert(roomPolicy.ShouldExecuteVanillaGc(PreloadGcSite.Room, launchId, 101, 0, true, out firstRoom)
+                && firstRoom == PreloadGcDecision.KeepFallbackRoom, "Preserve first room collection in a partial installation");
+            Assert(roomPolicy.ShouldExecuteVanillaGc(PreloadGcSite.Room, launchId, 102, 0, true, out firstRoom),
+                "Never omit repeated collections in a partial installation");
+            roomPolicy.EndLaunchFlow(launchId);
+            Assert(roomPolicy.ShouldExecuteVanillaGc(PreloadGcSite.Room, 0, 103, 0, true, out firstRoom)
+                && firstRoom == PreloadGcDecision.PassOutsideFlow, "Normal rooms can request background GC afterwards");
 
             // Exercise RewriteMoveNextInstructions against real sts2.dll instructions
             IList<CodeInstruction> origAct = PatchProcessor.GetOriginalInstructions(mnAct, null);
